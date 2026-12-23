@@ -28,17 +28,21 @@ number looking exactly as it did. Moving the windows across instead would rebuil
 split layout from scratch.
 
 ⚠️ THREE THINGS FIGHT change_id, AND EACH HAS ITS OWN STEP BELOW. Measured on Hyprland 0.56.2 and
-Quickshell 0.3.0, 2026-09-19:
+Quickshell 0.3.0, 2026-09-19, and again on Quickshell 0.3.2.r7, 2026-12-23:
   1. A persistent desk whose number is vacated is re-created, empty, at once — so "3 → 1003, then
      4 → 3" fails with "ID is taken". An eval'd `persistent = false` rule for every number in play
      lets the numbers go (an empty desk is destroyed on the spot, which is fine: the config names it
      again at the reload).
-  2. Quickshell (the bar) ignores the changeworkspaceid event, and no refresh it offers to QML ever
-     corrects an id. Only a Hyprland config reload makes it re-read everything, matched by number.
-     So the desks are parked at spare numbers, the config is reloaded (the bar drops the stale
-     desks and learns the parked ones), then they go to their final numbers and the config is
-     reloaded again (the bar drops the parked ones and learns the final ones). One reload leaves the
-     bar counting the windows of one desk against another.
+  2. A Quickshell (the bar) from before 17 October 2026 ignores the changeworkspaceid event, and no
+     refresh it offers to QML ever corrects an id. Only a Hyprland config reload makes it re-read
+     everything, matched by number. So for such a bar the desks are parked at spare numbers, the
+     config is reloaded (the bar drops the stale desks and learns the parked ones), then they go to
+     their final numbers and the config is reloaded again (the bar drops the parked ones and learns
+     the final ones). One reload leaves that bar counting the windows of one desk against another.
+     A newer Quickshell follows the event, and there the desks go from the spare numbers straight to
+     their final ones, before the one reload. They must: Omarchy 4.5 gives each screen ten numbers of
+     its own, and at every reload it takes a desk with a number outside them back in, so a desk that
+     is parked across a reload is no longer where it was put.
   3. change_id forgets a name that came from a rule, and a rule cannot rename a workspace that
      already exists. So every desk is renamed explicitly, last.
 Hyprland's own config auto-reload is paused for the whole pass: the hook below rewrites config
@@ -69,6 +73,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -82,6 +87,7 @@ LAYOUTS = Path(os.environ.get("WS_RENUMBER_LAYOUTS")
 HOOKS = Path(os.environ.get("WS_RENUMBER_HOOKS") or HOME / ".config/omarchy/hooks")
 HOOK_NAME = "workspaces-renumbered"
 LOG = HOME / ".local/state/omarchy/barbarian-renumber.log"
+NUMBER_CHANGE_EVENT = b"changeworkspaceid"
 # How long a config reload is given to reach the bar before the next step leans on it.
 SETTLE = float(os.environ.get("WS_RENUMBER_SETTLE") or "1.0")
 
@@ -184,6 +190,12 @@ def unsettle_focus(n, name, reloads):
     the previous one gave it — and the rename pass at the end puts the real name back."""
     dispatch(f'hl.dsp.workspace.rename({{ workspace = "{n}", '
              f'name = {lua_string(name + chr(0x200b) * reloads)} }})')
+
+
+def bar_follows_numbers():
+    """True where Quickshell handles Hyprland's event for a changed number, and where there is none."""
+    program = shutil.which("quickshell") or shutil.which("qs")
+    return program is None or NUMBER_CHANGE_EVENT in Path(program).read_bytes()
 
 
 def let_go(numbers):
@@ -438,18 +450,20 @@ def main():
         log(f"parked {parked}")
 
         standing = merges.get(focused, focused)
-        if standing in parked:
-            unsettle_focus(parked[standing], names[standing], 1)
-        reload(errors_before)
-        if parked:
-            let_go(in_play)
-            for old, spare in sorted(parked.items()):
-                change_id(spare, moves[old])
+        teach_the_bar = bool(parked) and not bar_follows_numbers()
+        if teach_the_bar:
             if standing in parked:
-                unsettle_focus(moves[standing], names[standing], 2)
+                unsettle_focus(parked[standing], names[standing], 1)
             reload(errors_before)
+            let_go(in_play)
+        for old, spare in sorted(parked.items()):
+            change_id(spare, moves[old])
+        if teach_the_bar and standing in parked:
+            unsettle_focus(moves[standing], names[standing], 2)
+        reload(errors_before)
 
-        for old in existing:
+        alive = {w["id"] for w in query("workspaces")}
+        for old in (old for old in existing if new_of[old] in alive):
             dispatch(f'hl.dsp.workspace.rename({{ workspace = "{new_of[old]}", '
                      f'name = {lua_string(names[old])} }})')
         make_desks(adds, workspaces.get(existing[0], {}).get("monitor"))
