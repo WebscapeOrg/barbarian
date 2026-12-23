@@ -35,6 +35,7 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current"
 # `set` cross-fades, `setInstant` swaps immediately. Instant is the default because a fade on every
 # workspace switch reads as lag when you are moving between them quickly.
 METHOD="${WALLPAPER_METHOD:-setInstant}"
+SETTLE_MS="${WALLPAPER_SETTLE_MS:-2000}"
 # Invariant: names the desk painted last, the writing of the theme's name that it saw, and the link as it stood then.
 PAINTED="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/desk-background"
 
@@ -87,7 +88,7 @@ repair_pin() { # <pin file> <theme name>
     case "$target" in "$STATE"/theme/*) ;; *) return 0 ;; esac
   fi
   # Invariant: a picture of Dave's from anywhere else can be back later, when its drive is, so its pin stays.
-  case "$target" in */backgrounds/*|"$HERE"/*) ;; *) return 0 ;; esac
+  case "$target" in */omarchy/*|"${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}"/*) ;; *) return 0 ;; esac
   stem="${target##*/}"; stem="${stem%.*}"
   found=""
   for base in "$HOME/.config/omarchy/backgrounds/$theme" "$HOME/.config/omarchy/themes/$theme/backgrounds" \
@@ -230,12 +231,11 @@ apply() {
   # arithmetic expression as `2,Webscape` — bash reads the comma as the sequence operator, evaluates
   # `Webscape` as a variable name, and dies on `set -u`. Strip at the first comma.
   ws="${ws%%,*}"
-  case "$ws" in
-    -*) rm -f -- "$PAINTED"; return 0 ;;
-    ''|*[!0-9]*) return 0 ;;
-  esac
+  # Invariant: from here until the desk is painted no record names another desk, whose pin a choice would replace.
+  rm -f -- "$PAINTED"
+  case "$ws" in ''|*[!0-9]*) return 0 ;; esac
   want="$(wallpaper_for "$ws")" || return 0
-  [ -n "$want" ] || return 0
+  [ -n "$want" ] || { remember_painted "$ws" "$(readlink "$STATE/background")"; return 0; }
   # ⚠️ DE-DUPE OR IT REPAINTS ON EVERY SWITCH. Two workspaces can resolve to the same image (a theme
   # with fewer backgrounds than workspaces wraps, or two desks pinned to one picture), and `setInstant`
   # reloads even the image already on screen, a visible flicker for no change.
@@ -271,9 +271,12 @@ apply() {
 }
 
 # Invariant: Omarchy holds this lock from writing a theme's name until it has moved the link, so a command run in turn sees
-# both or neither.
+# both or neither. A command that could not wait any longer leaves no record behind.
 in_turn() { # <command> …
-  { flock -w 10 9; "$@"; } 9>>"$THEME_LOCK"
+  {
+    if flock -w 10 9; then "$@"
+    else rm -f -- "$PAINTED"; "$@"; rm -f -- "$PAINTED"; fi
+  } 9>>"$THEME_LOCK"
 }
 
 theme_written() { stat -c '%.Y' "$STATE/theme.name" 2>/dev/null; }
@@ -308,33 +311,53 @@ lasting_copy() { # <link>
 
 # A link that moved while the theme stayed was moved by Omarchy's own background switcher, for the desk on screen.
 keep_choice() {
-  local desk theme_then ours link picture extension pins pin draft
+  local desk theme_then theme_now ours link
   [ -f "$PAINTED" ] && IFS=$'\t' read -r desk theme_then ours < "$PAINTED" || return 0
   link="$(readlink "$STATE/background")" || return 0
-  [ "$link" != "$ours" ] || return 0
+  theme_now="$(theme_written)"
+  [ "$link" != "$ours" ] || [ "$theme_then" != "$theme_now" ] || return 0
   case "$link" in "$HERE"/*) return 0 ;; esac
-  remember_painted "$desk" "$link" && [ "$theme_then" = "$(theme_written)" ] || return 0
+  # Invariant: nobody opens the switcher and chooses this soon after a change of desk, so a link that Omarchy's shell moves
+  # now, after a film or a transition, was chosen on the desk before.
+  if [ "$theme_then" = "$theme_now" ] && just_switched; then
+    apply "$desk" force
+    return
+  fi
+  remember_painted "$desk" "$link" && [ "$theme_then" = "$theme_now" ] || return 0
   # Invariant: an update of Omarchy that renames a theme's pictures moves the link along, and nobody chose that.
-  case "$link:$ours" in "$STATE/theme/"*":$STATE/theme/"*)
-    [ "$(picture_name "$link")" != "$(picture_name "$ours")" ] || return 0 ;;
-  esac
-  picture="$(lasting_copy "$link")" || return 0
-  [ ! "$picture" -ef "$ours" ] || return 0
+  [ -e "$ours" ] || [ "$(picture_name "$link")" != "$(picture_name "$ours")" ] || return 0
+  pin_to "$desk" "$link" "$ours"
+}
 
+just_switched() { [ $(( ${EPOCHREALTIME/[.,]/} / 1000 - switched_at )) -lt "$SETTLE_MS" ]; }
+
+pin_to() { # <desk> <link chosen> <link before>
+  local pins picture extension chosen pin
   pins="$HERE/$(cat "$STATE/theme.name")"
+  picture="$(lasting_copy "$2")" || return 0
+  [ ! "$picture" -ef "$3" ] || return 0
   extension="${picture##*.}"
   case "$extension" in ''|*[!A-Za-z0-9]*) extension=image ;; esac
-  draft="$pins/.chosen"
-  mkdir -p -- "$pins" && ln -sfn -- "$picture" "$draft" || return 0
-  for pin in "$pins/ws$desk".*; do
-    if [ -L "$pin" ]; then rm -f -- "$pin"
-    elif [ -e "$pin" ]; then mv --backup=numbered -- "$pin" "$pins/replaced-${pin##*/}"; fi
+  chosen="$pins/ws$1.$extension"
+  mkdir -p -- "$pins" && ln -sfn -- "$picture" "$pins/.chosen" || return 0
+  for pin in "$pins/ws$1".*; do
+    [ -L "$pin" ] || [ ! -e "$pin" ] || mv --backup=numbered -- "$pin" "$pins/replaced-${pin##*/}"
   done
-  mv -fT -- "$draft" "$pins/ws$desk.$extension"
+  mv -fT -- "$pins/.chosen" "$chosen" || return 0
+  for pin in "$pins/ws$1".*; do
+    [ "$pin" = "$chosen" ] || rm -f -- "$pin"
+  done
 }
 
 active_desk() {
   hyprctl activeworkspace -j 2>/dev/null | grep -oP '"id":\s*\K-?[0-9]+' | head -1
+}
+
+paint_active_desk() { # [desk]: only while that desk is on screen
+  local desk
+  desk="$(active_desk)"
+  [ -z "${1:-}" ] || [ "${desk:-$1}" = "$1" ] || return 0
+  apply "${desk:-${1:-}}" force
 }
 
 # One-shot mode: `per-workspace-wallpaper.sh apply [N]` resolves one desk's image NOW and
@@ -343,7 +366,7 @@ active_desk() {
 # rules, same code — the resolution logic lives only here.
 if [ "${1:-}" = "apply" ]; then
   repair_pins
-  in_turn apply "${2:-$(active_desk)}" force
+  in_turn paint_active_desk "${2:-}"
   exit 0
 fi
 
@@ -353,7 +376,8 @@ repair_pins
 
 # Paint the workspace we start on, so the wallpaper is right before the first switch rather than
 # after it.
-in_turn apply "$(active_desk)" force
+switched_at=0
+in_turn paint_active_desk
 
 # ⚠️ socket2, NOT a poll. It is the event stream Hyprland already emits; polling `activeworkspace`
 # would be a wake-up every second for something that changes a few times an hour.
@@ -371,6 +395,7 @@ events() {
 switch_to() {
   keep_choice
   apply "$1"
+  switched_at=$(( ${EPOCHREALTIME/[.,]/} / 1000 ))
 }
 events |
   while read -r line; do

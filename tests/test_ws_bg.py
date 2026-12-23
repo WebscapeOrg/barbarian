@@ -90,6 +90,7 @@ class Backgrounds(unittest.TestCase):
         background = self.state / "background"
         if background.is_symlink():
             background.unlink()
+        self.stub("hyprctl", f"""echo '{{"id": {desk}}}'""")
         self.run_script(self.wsbg / ENGINE.name, "apply", desk)
         return os.readlink(background).rsplit("/", 1)[-1] if background.is_symlink() else None
 
@@ -154,12 +155,12 @@ set_theme() { # <name> <its picture> [<command between the two writes>]
 hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh" apply; }
 """
 
-    def live(self, *steps):
+    def live(self, *steps, settle_ms="0"):
         """The watcher with desk 1 on screen, while `steps`, lines of bash, happen."""
         self.stub("socat", self.STEPS + "\n".join(steps))
         self.stub("hyprctl", """echo '{"id": 1, "name": "1"}'""")
         result = subprocess.run([str(self.wsbg / ENGINE.name)], capture_output=True, text=True, timeout=60,
-                                env=dict(self.env(), HYPRLAND_INSTANCE_SIGNATURE="test"))
+                                env=dict(self.env(), HYPRLAND_INSTANCE_SIGNATURE="test", WALLPAPER_SETTLE_MS=settle_ms))
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertNotIn("never:", self.calls.read_text())
 
@@ -223,8 +224,49 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
     def test_a_picture_that_an_update_renamed_is_not_a_choice(self):
         for name in ("1-a.webp", "4-a.webp"):
             (self.theme_bg / name).write_bytes(b"")
-        self.live(f'choose "{self.theme_bg}/1-a.webp"', f'choose "{self.theme_bg}/4-a.webp"')
+        self.live(f'rm "{self.theme_bg}/1-a.jpg"', f'choose "{self.theme_bg}/1-a.webp"',
+                  f'rm "{self.theme_bg}/1-a.webp"', f'choose "{self.theme_bg}/4-a.webp"')
         self.assertEqual(self.pinned(), {})
+
+    def test_pictures_that_differ_only_in_their_number_can_be_chosen(self):
+        for folder in (self.theme_bg, self.themes / "cat/backgrounds"):
+            (folder / "2-a.jpg").write_bytes(b"")
+        self.live(f'choose "{self.theme_bg}/2-a.jpg"')
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/2-a.jpg")})
+
+    def test_a_link_that_moves_right_after_a_change_of_desks_replaces_no_pin(self):
+        self.pin(2, self.themes / "cat/backgrounds/2-b.jpg")
+        self.live("desk 2", f'ln -nsf "{self.theme_bg}/3-c.jpg" "$state/background"',
+                  f'own() {{ [ "$(readlink "$state/background")" = "{self.pins}/ws2.jpg" ]; }}', "wait_for own", settle_ms="60000")
+        self.assertEqual(self.pinned(), {"ws2.jpg": str(self.themes / "cat/backgrounds/2-b.jpg")})
+
+    def test_a_desk_without_a_picture_takes_a_choice_and_leaves_the_desk_before_alone(self):
+        holiday, sea = self.home / "holiday.png", self.home / "sea.png"
+        for picture in (holiday, sea):
+            picture.write_bytes(b"")
+        self.pin(1, holiday)
+        (self.pins / "hidden-images").write_text("1-a.jpg\n2-b.jpg\n3-c.jpg\n")
+        self.live("desk 2", f'choose "{sea}"')
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(holiday), "ws2.png": str(sea)})
+
+    def test_a_pin_to_a_drive_that_is_away_stays_whatever_its_folder_is_called(self):
+        away = self.home / "usb/backgrounds/3-c.jpg"
+        self.pin(1, away)
+        self.run_script(self.wsbg / ENGINE.name, "apply", 1)
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(away)})
+
+    def test_a_desk_that_is_no_longer_on_screen_is_not_painted(self):
+        self.stub("hyprctl", """echo '{"id": 2, "name": "2"}'""")
+        self.run_script(self.wsbg / ENGINE.name, "apply", 1)
+        self.assertNotIn("omarchy-shell", self.calls.read_text())
+        self.assertFalse((self.home / ".local/state/omarchy/desk-background").exists())
+
+    def test_a_record_of_the_last_session_does_not_outlive_the_start(self):
+        record = self.home / ".local/state/omarchy/desk-background"
+        record.write_text("3\t0\t/old\n")
+        self.stub("hyprctl", "exit 1")
+        self.run_script(self.wsbg / ENGINE.name, "apply")
+        self.assertFalse(record.exists())
 
     def test_a_picture_without_a_lasting_copy_leaves_the_pin_alone(self):
         self.pin(1, self.themes / "cat/backgrounds/2-b.jpg")
@@ -389,6 +431,7 @@ class Omarchy45Repair(unittest.TestCase):
                 "XDG_RUNTIME_DIR": str(self.tmp), "OMARCHY_THEMES_DIR": str(self.themes)}
 
     def run_engine(self, desk):
+        (self.bin / "hyprctl").write_text(STUB.format(body=f"""echo '{{"id": {desk}}}'"""))
         result = subprocess.run([str(self.wsbg / ENGINE.name), "apply", str(desk)],
                                 capture_output=True, text=True, env=self.env())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
