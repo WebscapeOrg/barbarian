@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REMOVE = ROOT / "plugin/bin/ws-bg-remove"
 RESTORE = ROOT / "plugin/bin/ws-bg-restore"
+PICK = ROOT / "plugin/bin/ws-bg-pick"
 ENGINE = ROOT / "engine/per-workspace-wallpaper.sh"
 
 STUB = """#!/usr/bin/env bash
@@ -137,6 +138,99 @@ class Backgrounds(unittest.TestCase):
         self.run_script(self.wsbg / ENGINE.name, "apply", 9)
         painted = [line for line in self.calls.read_text().splitlines() if " background " in line]
         self.assertEqual(len(painted), 1, painted)
+
+    def choose(self, picture):
+        """What Omarchy's own background switcher leaves behind."""
+        background = self.state / "background"
+        background.unlink(missing_ok=True)
+        background.symlink_to(picture)
+
+    def watch_a_choice(self, picture, then_desk, theme=None):
+        """Desk 1 on screen, `picture` chosen in Omarchy's switcher, a change of theme if named, then a switch of desks."""
+        painted = f'for try in $(seq 100); do [ -s "{self.home}/.local/state/omarchy/desk-background" ] && break; sleep 0.02; done'
+        change = f'echo {theme} > "{self.state}/theme.name"' if theme else ":"
+        self.stub("socat", f'{painted}\nln -nsf "{picture}" "{self.state}/background"\n{change}\n'
+                           f'echo "workspacev2>>{then_desk},Desk{then_desk}"')
+        self.stub("hyprctl", 'echo \'{"id": 1, "name": "1"}\'')
+        result = subprocess.run([str(self.wsbg / ENGINE.name)], capture_output=True, text=True, timeout=60,
+                                env=dict(self.env(), HYPRLAND_INSTANCE_SIGNATURE="test"))
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def pinned(self):
+        return {pin.name: os.readlink(pin) for pin in self.pins.glob("ws*") if pin.is_symlink()}
+
+    def test_a_picture_chosen_in_omarchys_switcher_stays_on_its_desk(self):
+        shipped = self.themes / "cat/backgrounds/3-c.jpg"
+        self.pin(1, self.themes / "cat/backgrounds/2-b.jpg")
+        self.watch_a_choice(self.theme_bg / "3-c.jpg", then_desk=2)
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(shipped)})
+        self.assertEqual((self.state / "background").resolve().name, "2-b.jpg", "desk 2 keeps its own")
+        self.assertEqual(self.auto_image(1), "ws1.jpg")
+
+    def test_a_picture_from_anywhere_and_of_any_kind_stays(self):
+        for name in ("holiday.png", "waves.mp4"):
+            with self.subTest(name):
+                picture = self.home / "Pictures" / name
+                picture.parent.mkdir(exist_ok=True)
+                picture.write_bytes(b"")
+                self.watch_a_choice(picture, then_desk=2)
+                self.assertEqual(self.pinned(), {f"ws1{picture.suffix}": str(picture)})
+
+    def test_a_choice_is_kept_when_the_watcher_starts_again_on_another_desk(self):
+        self.watch(1)
+        self.choose(self.theme_bg / "3-c.jpg")
+        self.watch(2)
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/3-c.jpg")})
+
+    def test_nothing_is_pinned_without_a_choice(self):
+        self.watch(1, 2, 3, 1)
+        self.choose(self.theme_bg / "1-a.jpg")
+        self.watch(2, 1)
+        self.assertEqual(self.pinned(), {})
+
+    def test_a_change_of_theme_is_not_a_choice(self):
+        (self.themes / "dog/backgrounds").mkdir(parents=True)
+        self.watch_a_choice(self.theme_bg / "3-c.jpg", then_desk=2, theme="dog")
+        self.assertEqual(self.pinned(), {})
+        self.assertFalse((self.wsbg / "dog").exists())
+
+    def test_a_pin_made_in_barbarian_counts_more_than_the_choice_before_it(self):
+        self.stub("hyprctl", 'echo \'{"id": 1, "name": "1"}\'')
+        self.watch(1)
+        self.choose(self.theme_bg / "3-c.jpg")
+        self.run_script(PICK, 1, self.theme_bg / "2-b.jpg")
+        self.watch(1, 2)
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/2-b.jpg")})
+
+    def test_hiding_the_chosen_picture_does_not_pin_it(self):
+        self.stub("hyprctl", 'echo \'{"id": 1, "name": "1"}\'')
+        self.watch(1)
+        self.choose(self.theme_bg / "3-c.jpg")
+        self.run_script(REMOVE, self.theme_bg / "3-c.jpg")
+        self.assertEqual(self.pinned(), {})
+
+    def test_removing_another_picture_keeps_the_chosen_one(self):
+        self.stub("hyprctl", 'echo \'{"id": 1, "name": "1"}\'')
+        self.watch(1)
+        self.choose(self.theme_bg / "3-c.jpg")
+        self.run_script(REMOVE, self.theme_bg / "2-b.jpg")
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/3-c.jpg")})
+
+    def test_a_picture_dropped_into_the_folder_by_hand_is_moved_aside_and_kept(self):
+        (self.pins / "ws1.png").write_bytes(b"by hand")
+        self.watch_a_choice(self.theme_bg / "3-c.jpg", then_desk=2)
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/3-c.jpg")})
+        self.assertEqual((self.pins / "replaced-ws1.png").read_bytes(), b"by hand")
+
+    def test_a_theme_that_dave_installed_keeps_its_pins(self):
+        own_theme = self.home / ".config/omarchy/themes/cat/backgrounds"
+        own_theme.mkdir(parents=True)
+        for folder in (own_theme, self.theme_bg):
+            (folder / "9-own.png").write_bytes(b"")
+        self.watch_a_choice(self.theme_bg / "9-own.png", then_desk=2)
+        self.run_script(PICK, 3, self.theme_bg / "9-own.png")
+        self.run_script(self.wsbg / ENGINE.name, "apply", 3)
+        self.assertEqual(self.pinned(), {"ws1.png": str(own_theme / "9-own.png"), "ws3.png": str(own_theme / "9-own.png")})
 
     def test_the_stubs_stand_in_for_the_real_shell(self):
         found = subprocess.run(["bash", "-c", "command -v omarchy-shell hyprctl"],
