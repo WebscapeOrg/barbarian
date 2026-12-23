@@ -70,6 +70,7 @@ whole_seconds() { # <value> <default> <least>
   echo "$v"
 }
 UNLOCK_POLL="$(whole_seconds "${BARBARIAN_UNLOCK_POLL:-}" 10 1)"
+SHELL_STOP_WAIT="$(whole_seconds "${BARBARIAN_SHELL_STOP_WAIT:-}" 180 1)"
 UNLOCK_FAST_FOR="$(whole_seconds "${BARBARIAN_UNLOCK_FAST_FOR:-}" 3600 0)"
 UNLOCK_SLOW_POLL="$(whole_seconds "${BARBARIAN_UNLOCK_SLOW_POLL:-}" 30 1)"
 UNLOCK_GIVE_UP="$(whole_seconds "${BARBARIAN_UNLOCK_GIVE_UP:-}" 604800 0)"
@@ -412,9 +413,25 @@ if [ "$plugin_write_pending" = 1 ] && ! busy; then
   omarchy_path="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^OMARCHY_PATH=//p' | tail -n 1)"
   : "${omarchy_path:=$OMARCHY_PATH}"
   killed=0
-  while timeout 5 quickshell kill -p "$omarchy_path/shell" --any-display >/dev/null 2>&1; do
-    killed=1
+  answer=0
+  while [ "$answer" = 0 ]; do
+    timeout 5 quickshell kill -p "$omarchy_path/shell" --any-display >/dev/null 2>&1 || answer=$?
+    [ "$answer" = 0 ] && killed=1
   done
+  # Invariant: a shell that took the request and gave no answer in time (timeout's 124) still ends, 40 seconds later on a
+  # busy machine, so this run waits for the end and starts it again. Leaving here would leave the desktop without a bar.
+  if [ "$killed" = 0 ] && [ "$answer" = 124 ]; then
+    until ! pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1 || [ "$SHELL_STOP_WAIT" -le 0 ]; do
+      sleep 1
+      SHELL_STOP_WAIT=$((SHELL_STOP_WAIT - 1))
+    done
+    if pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1; then
+      mkdir -p "$(dirname "$RESTART_STAMP")"
+      echo stopped > "$RESTART_STAMP"
+    else
+      killed=1
+    fi
+  fi
   # ⚠️ A KILL THAT KILLED NOTHING IS NOT PROOF NOTHING RUNS (2026-10-15, blip's headless pane
   #    and the main machine's rule: "No running instances" is insufficient evidence for a restart).
   #    If the command never reached the shell — a pane without the session's display context,

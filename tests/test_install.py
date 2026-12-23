@@ -361,6 +361,29 @@ class Install(unittest.TestCase):
         self.assertFalse((self.home / PLUGIN).exists())
         self.assertTrue(self.called("systemd-run"))
 
+    SLOW_TO_END = 'if [ -f "$SHELL_ALIVE" ]; then exit 124; else exit 1; fi'
+
+    def test_a_shell_that_ends_after_the_kill_gave_up_is_started_again(self):
+        self.stub("quickshell", self.SLOW_TO_END)
+        self.stub("sleep", f'echo >> "{self.tmp}/slept"; [ "$(wc -l < "{self.tmp}/slept")" -lt 40 ] || rm -f "$SHELL_ALIVE"')
+        result = self.run_install()
+        self.assertEqual(len(self.called("sleep")), 40, result.stdout + result.stderr)
+        self.assertIn("Panel.qml", self.installed())
+        self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
+        self.assertIn("the shell restarted", result.stdout)
+
+    def test_a_shell_that_does_not_end_in_time_is_started_by_the_next_run(self):
+        self.stub("quickshell", self.SLOW_TO_END)
+        self.stub("sleep", "exit 0")
+        result = self.run_install(extra={"BARBARIAN_SHELL_STOP_WAIT": "3"})
+        self.assertEqual(len(self.called("sleep")), 3)
+        self.assertIn("could not prove the shell was stopped", result.stdout)
+        self.assertFalse((self.home / PLUGIN).exists())
+        self.assertFalse(self.called("omarchy-restart-shell"))
+        self.shell_alive.unlink()
+        self.run_install()
+        self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
+
     def test_a_locked_run_writes_no_plugin_file_and_arms_the_waiter(self):
         self.locked(True)
         result = self.run_install()
