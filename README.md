@@ -206,8 +206,7 @@ panel already has them, and the installer removes the switches it used to instal
   the whole shell — see `install.sh`).
 - **`engine/`** — `per-workspace-wallpaper.sh` is the wallpaper watcher that applies those
   pins on every workspace switch and theme change. A picture chosen in Omarchy's own background
-  switcher (or with `omarchy theme bg set`) is pinned to the desk it was chosen on, when that desk
-  is left or the watcher starts again. `ws-layout` and `quick-app` came with
+  switcher (or with `omarchy theme bg set`) is pinned to the desk on screen. `ws-layout` and `quick-app` came with
   Reptile: recordings and restores for desk layouts, and the quick-apps engine. They
   install to `~/.config/omarchy/workspace-layout/`, where they have always lived, and the
   installer compiles them before writing (a broken engine never installs).

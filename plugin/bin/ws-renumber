@@ -406,10 +406,6 @@ def main():
         elif n in merges:
             expected[c["address"]] = new_of[merges[n]]
 
-    engine = BACKGROUNDS / "per-workspace-wallpaper.sh"
-    has_engine = os.access(engine, os.X_OK)
-    if has_engine:
-        subprocess.run([str(engine), "keep"], capture_output=True)
     was_paused = autoreload_paused()
     errors_before = config_errors()
     set_autoreload_paused(True)
@@ -460,7 +456,8 @@ def main():
         # The wallpaper engine repaints on a desk SWITCH, and the pins moved under the desk on
         # screen — its picture was the right one, but a desk that was focused for a deleted one
         # was painted from its old number mid-pass. One repaint from where things now stand.
-        if has_engine:
+        engine = BACKGROUNDS / "per-workspace-wallpaper.sh"
+        if os.access(engine, os.X_OK):
             subprocess.run([str(engine), "apply"], capture_output=True)
     finally:
         set_autoreload_paused(was_paused)

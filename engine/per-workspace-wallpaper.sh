@@ -35,14 +35,14 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current"
 # `set` cross-fades, `setInstant` swaps immediately. Instant is the default because a fade on every
 # workspace switch reads as lag when you are moving between them quickly.
 METHOD="${WALLPAPER_METHOD:-setInstant}"
-# Invariant: names the desk painted last, the theme then and the link set for it, so a link that says something else was
-# moved by Omarchy's own background switcher.
+# Invariant: names the desk painted last, the writing of the theme's name that it saw, and the link as it stood then.
 PAINTED="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/desk-background"
 
 # Headless-safe: launched outside a graphical Hyprland session (self-heal, a systemd start before the
 # session is fully up), derive the runtime env the socket path needs — otherwise the bare
 # ${HYPRLAND_INSTANCE_SIGNATURE} expansion crashes under `set -u`.
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+THEME_LOCK="$XDG_RUNTIME_DIR/omarchy-theme-set.lock"
 if [ -z "${WAYLAND_DISPLAY:-}" ]; then
   for sock in "$XDG_RUNTIME_DIR"/wayland-*; do
     [ -S "$sock" ] && export WAYLAND_DISPLAY="$(basename "$sock")" && break
@@ -86,6 +86,8 @@ repair_pin() { # <pin file> <theme name>
   if [ -e "$pin" ]; then
     case "$target" in "$STATE"/theme/*) ;; *) return 0 ;; esac
   fi
+  # Invariant: a picture of Dave's from anywhere else can be back later, when its drive is, so its pin stays.
+  case "$target" in */backgrounds/*|"$HERE"/*) ;; *) return 0 ;; esac
   stem="${target##*/}"; stem="${stem%.*}"
   found=""
   for base in "$HOME/.config/omarchy/backgrounds/$theme" "$HOME/.config/omarchy/themes/$theme/backgrounds" \
@@ -228,7 +230,10 @@ apply() {
   # arithmetic expression as `2,Webscape` — bash reads the comma as the sequence operator, evaluates
   # `Webscape` as a variable name, and dies on `set -u`. Strip at the first comma.
   ws="${ws%%,*}"
-  case "$ws" in ''|*[!0-9]*) return 0 ;; esac
+  case "$ws" in
+    -*) rm -f -- "$PAINTED"; return 0 ;;
+    ''|*[!0-9]*) return 0 ;;
+  esac
   want="$(wallpaper_for "$ws")" || return 0
   [ -n "$want" ] || return 0
   # ⚠️ DE-DUPE OR IT REPAINTS ON EVERY SWITCH. Two workspaces can resolve to the same image (a theme
@@ -260,60 +265,95 @@ apply() {
   # is what a shell restart, the lock screen and `omarchy-theme-bg-set` read back. One instant call per
   # change: each one reloads the image, so the second "repair" call this script made for the 100ms poll
   # of earlier shells (gone in 4.5) only showed the same picture loading twice.
-  omarchy-shell -q background "$METHOD" "$shown" >/dev/null 2>&1
+  omarchy-shell -q background "$METHOD" "$shown" >/dev/null 2>&1 9>&-
   ln -nsf "$want" "$STATE/background" 2>/dev/null || return 0
   remember_painted "$ws" "$want"
 }
 
-remember_painted() { # <desk> <link>
-  printf '%s\t%s\t%s\n' "$1" "$(cat "$STATE/theme.name" 2>/dev/null)" "$2" > "$PAINTED"
+# Invariant: Omarchy holds this lock from writing a theme's name until it has moved the link, so a command run in turn sees
+# both or neither.
+in_turn() { # <command> …
+  { flock -w 10 9; "$@"; } 9>>"$THEME_LOCK"
 }
 
-# A picture chosen in Omarchy's own switcher becomes the pin of the desk it was chosen on.
-keep_chosen_picture() {
-  local desk="" theme="" ours="" link chosen pin
-  [ -f "$PAINTED" ] && IFS=$'\t' read -r desk theme ours < "$PAINTED" || return 0
-  [ -n "$ours" ] && [ "$theme" = "$(cat "$STATE/theme.name" 2>/dev/null)" ] || return 0
-  link="$(readlink "$STATE/background" 2>/dev/null)" || return 0
-  [ "$link" != "$ours" ] || return 0
-  chosen="$(readlink -f "$link")"
-  [ -f "$chosen" ] && [ "$chosen" != "$(readlink -f "$ours")" ] || return 0
-  if [ "${chosen%/*}" = "$(readlink -f "$STATE/theme")/backgrounds" ] &&
-     grep -qxF -- "${chosen##*/}" "$HERE/$theme/hidden-images" 2>/dev/null; then return 0; fi
-  mkdir -p "$HERE/$theme"
-  for pin in "$HERE/$theme/ws$desk".*; do
-    if [ -L "$pin" ]; then rm -f -- "$pin"
-    elif [ -e "$pin" ]; then mv --backup=numbered -- "$pin" "$HERE/$theme/replaced-${pin##*/}"; fi
+theme_written() { stat -c '%.Y' "$STATE/theme.name" 2>/dev/null; }
+
+remember_painted() { # <desk> <link>
+  { printf '%s\t%s\t%s\n' "$1" "$(theme_written)" "$2" > "$PAINTED.new" && mv -f -- "$PAINTED.new" "$PAINTED"; } 2>/dev/null ||
+    { rm -f -- "$PAINTED"; return 1; }
+}
+
+picture_name() { # <path>: without its folder, number and extension
+  local name="${1##*/}"
+  name="${name%.*}"
+  printf '%s' "${name#[0-9]*-}"
+}
+
+lasting_copy() { # <link>
+  local picture base theme
+  picture="$(readlink -f -- "$1")"
+  if [ "${picture%/*}" != "$(readlink -f "$STATE/theme")/backgrounds" ]; then
+    [ -f "$picture" ] && printf '%s' "$picture"
+    return
+  fi
+  theme="$(cat "$STATE/theme.name")"
+  for base in "$HOME/.config/omarchy/themes" "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}"; do
+    if [ -f "$base/$theme/backgrounds/${picture##*/}" ]; then
+      printf '%s' "$base/$theme/backgrounds/${picture##*/}"
+      return
+    fi
   done
-  pin="$HERE/$theme/ws$desk.${chosen##*.}"
-  ln -s -- "$chosen" "$pin"
-  repair_pin "$pin" "$theme"
+  return 1
+}
+
+# A link that moved while the theme stayed was moved by Omarchy's own background switcher, for the desk on screen.
+keep_choice() {
+  local desk theme_then ours link picture extension pins pin draft
+  [ -f "$PAINTED" ] && IFS=$'\t' read -r desk theme_then ours < "$PAINTED" || return 0
+  link="$(readlink "$STATE/background")" || return 0
+  [ "$link" != "$ours" ] || return 0
+  case "$link" in "$HERE"/*) return 0 ;; esac
+  remember_painted "$desk" "$link" && [ "$theme_then" = "$(theme_written)" ] || return 0
+  # Invariant: an update of Omarchy that renames a theme's pictures moves the link along, and nobody chose that.
+  case "$link:$ours" in "$STATE/theme/"*":$STATE/theme/"*)
+    [ "$(picture_name "$link")" != "$(picture_name "$ours")" ] || return 0 ;;
+  esac
+  picture="$(lasting_copy "$link")" || return 0
+  [ ! "$picture" -ef "$ours" ] || return 0
+
+  pins="$HERE/$(cat "$STATE/theme.name")"
+  extension="${picture##*.}"
+  case "$extension" in ''|*[!A-Za-z0-9]*) extension=image ;; esac
+  draft="$pins/.chosen"
+  mkdir -p -- "$pins" && ln -sfn -- "$picture" "$draft" || return 0
+  for pin in "$pins/ws$desk".*; do
+    if [ -L "$pin" ]; then rm -f -- "$pin"
+    elif [ -e "$pin" ]; then mv --backup=numbered -- "$pin" "$pins/replaced-${pin##*/}"; fi
+  done
+  mv -fT -- "$draft" "$pins/ws$desk.$extension"
+}
+
+active_desk() {
+  hyprctl activeworkspace -j 2>/dev/null | grep -oP '"id":\s*\K-?[0-9]+' | head -1
 }
 
 # One-shot mode: `per-workspace-wallpaper.sh apply [N]` resolves one desk's image NOW and
 # exits — Barbarian's background picker (the plugin's bin/ws-bg-pick) calls this after
 # moving a pin, because the watcher half below only wakes on workspace SWITCHES. Same
 # rules, same code — the resolution logic lives only here.
-if [ "${1:-}" = "keep" ]; then
-  keep_chosen_picture
-  exit 0
-fi
 if [ "${1:-}" = "apply" ]; then
   repair_pins
-  # Invariant: a call that names a desk comes from a pin just made for it, which counts more than an earlier choice.
-  [ -n "${2:-}" ] || keep_chosen_picture
-  apply "${2:-$(hyprctl activeworkspace -j 2>/dev/null | grep -oP '"id":\s*\K[0-9]+' | head -1)}" force
+  in_turn apply "${2:-$(active_desk)}" force
   exit 0
 fi
 
 # The pin repair runs before the first paint so a desk is never left showing a stale or wrong
 # image while its pin is silently broken (see repair_pins for what Omarchy 4.5 did).
 repair_pins
-keep_chosen_picture
 
 # Paint the workspace we start on, so the wallpaper is right before the first switch rather than
 # after it.
-apply "$(hyprctl activeworkspace -j 2>/dev/null | grep -oP '"id":\s*\K[0-9]+' | head -1)" force
+in_turn apply "$(active_desk)" force
 
 # ⚠️ socket2, NOT a poll. It is the event stream Hyprland already emits; polling `activeworkspace`
 # would be a wake-up every second for something that changes a few times an hour.
@@ -321,9 +361,21 @@ apply "$(hyprctl activeworkspace -j 2>/dev/null | grep -oP '"id":\s*\K[0-9]+' | 
 # ⚠️ `workspacev2`, NOT `workspace`. The plain event carries the workspace's NAME, and every
 # workspace here is named — so it would deliver "Webscape" where this script needs "2". The v2 event
 # is `workspacev2>>ID,NAME`, which is the only form that gives the id directly.
-socat -U - "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" 2>/dev/null |
+events() {
+  local link_watch
+  inotifywait -mq -e create -e moved_to --format 'moved>>%f' "$STATE" 2>/dev/null &
+  link_watch=$!
+  socat -U - "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" 2>/dev/null
+  kill "$link_watch" 2>/dev/null
+}
+switch_to() {
+  keep_choice
+  apply "$1"
+}
+events |
   while read -r line; do
     case "$line" in
-      workspacev2\>\>*) keep_chosen_picture; apply "${line#workspacev2>>}" ;;
+      "moved>>background") in_turn keep_choice ;;
+      "workspacev2>>"*) in_turn switch_to "${line#workspacev2>>}" ;;
     esac
   done
