@@ -554,9 +554,38 @@ class Install(unittest.TestCase):
         self.assertIn("Panel.qml", self.installed(), result.stdout + result.stderr)
         self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
 
-    def test_a_quickshell_that_nothing_explains_counts_as_the_desktops(self):
+    def test_a_crash_reports_window_does_not_keep_the_shell_down(self):
+        """It has no arguments, Quickshell's own list leaves it out, and no kill reaches it."""
+        for shell_runs, listing in ((True, "[]"), (True, ""), (True, "  WARN: no such locale\n[]"), (False, "")):
+            with self.subTest(shell_runs=shell_runs, listing=listing):
+                shutil.rmtree(self.home / PLUGIN, ignore_errors=True)
+                self.calls.write_text("")
+                self.shell_alive.unlink(missing_ok=True)
+                if shell_runs:
+                    self.shell_alive.touch()
+                self.beside_the_desktops_shell([])
+                (self.tmp / "listed").write_text(listing)
+                result = self.run_install()
+                self.assertIn("ws-renumber", self.installed(), result.stdout + result.stderr)
+                self.assertNotIn("could not prove", result.stdout)
+                self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
+                self.assertFalse(self.stamp.exists())
+
+    def test_a_shell_whose_qml_file_is_a_link_is_the_desktops(self):
+        folder = self.bin / "shell"
+        folder.mkdir()
+        (folder / "shell.qml").symlink_to("/elsewhere/shell.qml")
+        shell = self.running_with()
+        self.listed({shell: folder / "shell.qml"})
         self.stub("quickshell", "exit 1")
-        for listing in ("", "[]", "not a list"):
+        self.stub("pgrep", f'case "$*" in *quickshell*) echo {shell} ;; *"-x Hyprland"*) echo 4321 ;; *) exit 1 ;; esac')
+        result = self.run_install()
+        self.assertIn("could not prove the shell was stopped", result.stdout, result.stderr)
+        self.assertFalse((self.home / PLUGIN).exists())
+
+    def test_a_quickshell_that_nothing_explains_counts_as_the_desktops_while_the_list_cannot_be_read(self):
+        self.stub("quickshell", "exit 1")
+        for listing in ("not a list", '[{"pid": 1', '{"pid": 1}'):
             with self.subTest(listing=listing):
                 (self.tmp / "listed").write_text(listing)
                 shell = self.running_with()
@@ -582,6 +611,8 @@ class Install(unittest.TestCase):
                     self.calls.write_text("")
                     self.shell_alive.unlink(missing_ok=True)
                     self.beside_the_desktops_shell(arguments, shows)
+                    if not arguments and not shows:
+                        (self.tmp / "listed").write_text("not a list")
                     self.stub("omarchy-shell", answer)
                     result = self.run_install()
                     self.assertFalse((self.home / PLUGIN).exists())

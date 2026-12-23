@@ -98,10 +98,18 @@ session_omarchy_path() {
   echo "${path:-${OMARCHY_PATH:-}}"
 }
 
+# Quickshell's own list of the shells that run, "<pid> <path>" a line. It fails when the list cannot be read.
+listed_shells() {
+  local list
+  list="$(timeout -k 1 5 quickshell list --all --json 2>/dev/null)" || return 1
+  case "$list" in *"No running instances"*) return 0 ;; esac
+  sed -n '/^\[/,$p' <<<"$list" | jq -rn 'input[] | select(.config_path) | "\(.pid) \(.config_path)"' 2>/dev/null
+}
+
 # Quickshell's own list knows a shell that came back from a crash, which has lost its arguments.
-shown_by() { # <pid of a quickshell> <Quickshell's own list>
+shown_by() { # <pid of a quickshell> <the listed shells>
   local arguments=() index path
-  path="$(jq -r --argjson pid "$1" '.[] | select(.pid == $pid) | .config_path' <<<"$2" 2>/dev/null)"
+  path="$(sed -n "s/^$1 //p" <<<"$2")"
   [ -n "$path" ] && { echo "$path"; return; }
   mapfile -d '' -t arguments 2>/dev/null < "/proc/$1/cmdline"
   for index in "${!arguments[@]}"; do
@@ -109,16 +117,22 @@ shown_by() { # <pid of a quickshell> <Quickshell's own list>
   done
 }
 
-# Invariant: a quickshell that nothing explains counts as the desktop's, because a file written beside a running one crashes it.
+# Invariant: while the list cannot be read, a quickshell that nothing explains counts as the desktop's, because a file written
+# beside a running one crashes it. With the list read, it is a crash report's window: that has no arguments, is not listed, ends
+# with no kill and stays until somebody closes it.
 desktop_shell_runs() {
-  local pids pid listed folder shown
+  local pids pid shells folder shown list_was_read=1
   pids="$(pgrep -u "$(id -u)" -x quickshell 2>/dev/null)" || return 1
   [ -n "$pids" ] || return 0
-  listed="$(timeout 5 quickshell list --all --json 2>/dev/null)"
+  shells="$(listed_shells)" || list_was_read=0
   folder="$(realpath -m -- "$(session_omarchy_path)/shell")"
   for pid in $pids; do
-    shown="$(shown_by "$pid" "$listed")"
-    [ -n "$shown" ] || return 0
+    shown="$(shown_by "$pid" "$shells")"
+    if [ -z "$shown" ]; then
+      [ "$list_was_read" = 1 ] && continue
+      return 0
+    fi
+    case "$shown" in *.qml) shown="$(dirname "$shown")" ;; esac
     case "$(realpath -m -- "$shown")/" in "$folder"/*) return 0 ;; esac
   done
   return 1
