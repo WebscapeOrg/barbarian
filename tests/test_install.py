@@ -69,6 +69,7 @@ class Install(unittest.TestCase):
         shutil.copy("/usr/bin/sleep", self.fake_hyprland)
         self.sessions = []
         self.live_hyprland("main-session")
+        self.stamp = self.home / ".local/state/omarchy/barbarian-restart-owed"
 
     def live_hyprland(self, signature):
         process = subprocess.Popen([str(self.fake_hyprland), "60"])
@@ -361,6 +362,41 @@ class Install(unittest.TestCase):
         self.assertIn("could not prove the shell was stopped", result.stdout)
         self.assertFalse((self.home / PLUGIN).exists())
         self.assertTrue(self.called("systemd-run"))
+        self.assertFalse(self.stamp.exists(), "the shell still runs, so no start is owed")
+        self.stamp.parent.mkdir(parents=True, exist_ok=True)
+        self.stamp.write_text("\n")
+        self.run_install()
+        self.assertEqual(self.stamp.read_text(), "\n", "the restart that was owed before still is")
+
+    def test_a_shell_that_is_still_listed_right_after_its_kill_is_waited_for(self):
+        for waiter in ("0", "1"):
+            with self.subTest(waiter=waiter):
+                shutil.rmtree(self.home / PLUGIN, ignore_errors=True)
+                self.calls.write_text("")
+                self.shell_alive.touch()
+                asked = self.tmp / f"asked-{waiter}"
+                self.stub("quickshell", f'[ -e "{asked}" ] && exit 1; : > "{asked}"')
+                self.stub("sleep", 'rm -f "$SHELL_ALIVE"')
+                result = self.run_install(extra={"BARBARIAN_WAITER": waiter})
+                self.assertIn("Panel.qml", self.installed(), result.stdout + result.stderr)
+                self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
+                self.assertFalse(self.stamp.exists())
+
+    def test_a_run_ended_during_the_restart_leaves_a_start_that_the_next_run_makes(self):
+        starting = self.tmp / "starting"
+        self.stub("omarchy-restart-shell", f': > "{starting}"; exec /usr/bin/sleep 0.3')
+        run = subprocess.Popen([str(SCRIPT)], env=self.waiter_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(run.kill)
+        while not starting.exists() and run.poll() is None:
+            time.sleep(0.02)
+        run.terminate()
+        self.assertEqual(run.wait(timeout=30), 143)
+        self.assertIn("Panel.qml", self.installed())
+        self.assertIn("--when-unlocked", "".join(self.called("systemd-run")))
+        self.calls.write_text("")
+        self.stub("omarchy-restart-shell", "exit 0")
+        self.run_install()
+        self.assertEqual(len(self.called("omarchy-restart-shell")), 1, "nothing was left to write, and no shell ran")
 
     SLOW_TO_END = 'if [ -f "$SHELL_ALIVE" ]; then exit 124; else exit 1; fi'
 
@@ -410,6 +446,7 @@ class Install(unittest.TestCase):
                 other = self.running_with(*arguments)
                 self.stub("pgrep", f'case "$*" in *quickshell*) echo {other} ;; *"-x Hyprland"*) echo 4321 ;; *) exit 1 ;; esac')
                 self.stub("quickshell", "exit 1")
+                self.stub("omarchy-shell", "echo '{\"sessionLocked\":false}'" if counts else "exit 1")
                 result = self.run_install()
                 self.assertEqual("could not prove the shell was stopped" in result.stdout, counts, result.stdout + result.stderr)
                 self.assertEqual((self.home / PLUGIN).exists(), not counts)

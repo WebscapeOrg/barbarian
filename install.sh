@@ -92,6 +92,34 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
   done
 fi
 
+session_omarchy_path() {
+  local path
+  path="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^OMARCHY_PATH=//p' | tail -n 1)"
+  echo "${path:-${OMARCHY_PATH:-}}"
+}
+
+shows_another_config() { # <pid of a quickshell>
+  local arguments=() index
+  mapfile -d '' -t arguments 2>/dev/null < "/proc/$1/cmdline" || return 1
+  for index in "${!arguments[@]}"; do
+    case "${arguments[$index]}" in
+      -p|--path) [ "${arguments[$((index + 1))]:-}" != "$(session_omarchy_path)/shell" ]; return ;;
+      -c|--config) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+desktop_shell_runs() {
+  local pids pid
+  pids="$(pgrep -u "$(id -u)" -x quickshell 2>/dev/null)" || return 1
+  [ -n "$pids" ] || return 0
+  for pid in $pids; do
+    shows_another_config "$pid" || return 0
+  done
+  return 1
+}
+
 session_locked() {
   local status
   # ⚠️ ONE DESKTOP-LOCK CHECK, NOT TWO COPIES DRIFTING (2026-11-21, Enterprise's C-200):
@@ -109,7 +137,7 @@ session_locked() {
   # cannot answer: over a plain ssh login it prints "OMARCHY_PATH is not set", which the
   # fall-through below read as a lock, so a stranger installing over ssh had every file deferred
   # with a message blaming a lock that did not exist (found on a stock machine, 2026-09-20).
-  pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1 || return 1
+  desktop_shell_runs || return 1
   status="$(omarchy-shell lock status 2>/dev/null)"
   case "$status" in
     *'"sessionLocked":true'*)  return 0 ;;   # a lock is up
@@ -262,34 +290,6 @@ arm_waiter() { # held | failed
   systemd-run --user --collect --quiet --unit="$WAIT_UNIT" \
     --description="Barbarian installs itself when the screen unlocks" \
     "$HERE/install.sh" --when-unlocked >/dev/null 2>&1
-}
-
-session_omarchy_path() {
-  local path
-  path="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^OMARCHY_PATH=//p' | tail -n 1)"
-  echo "${path:-${OMARCHY_PATH:-}}"
-}
-
-shows_another_config() { # <pid of a quickshell>
-  local arguments=() index
-  mapfile -d '' -t arguments 2>/dev/null < "/proc/$1/cmdline" || return 1
-  for index in "${!arguments[@]}"; do
-    case "${arguments[$index]}" in
-      -p|--path) [ "${arguments[$((index + 1))]:-}" != "$(session_omarchy_path)/shell" ]; return ;;
-      -c|--config) return 0 ;;
-    esac
-  done
-  return 1
-}
-
-desktop_shell_runs() {
-  local pids pid
-  pids="$(pgrep -u "$(id -u)" -x quickshell 2>/dev/null)" || return 1
-  [ -n "$pids" ] || return 0
-  for pid in $pids; do
-    shows_another_config "$pid" || return 0
-  done
-  return 1
 }
 
 # Nothing running is nothing to restart: the next shell to start reads the new files anyway. Except
@@ -445,23 +445,28 @@ done
 SHELL_STOPPED=0
 if [ "$plugin_write_pending" = 1 ] && ! busy; then
   shell_config="$(session_omarchy_path)/shell"
-  desktop_shell_runs && SHELL_IS_DOWN=1
+  stamp_before="$(cat "$RESTART_STAMP" 2>/dev/null)" || stamp_before=none
+  # Invariant: the stamp stands from before the stop until a shell runs again, so however this run ends, the next one
+  # starts the shell.
+  if desktop_shell_runs; then
+    SHELL_IS_DOWN=1
+    mkdir -p "$(dirname "$RESTART_STAMP")"
+    echo stopped > "$RESTART_STAMP"
+  fi
   killed=0
   answer=0
   while [ "$answer" = 0 ]; do
     timeout 5 quickshell kill -p "$shell_config" --any-display >/dev/null 2>&1 || answer=$?
-    [ "$answer" = 0 ] && killed=1
+    case "$answer" in 0|124) killed=1 ;; esac
   done
-  # Invariant: a shell that took the request and gave no answer in time (timeout's 124) still ends, 40 seconds later on a
-  # busy machine, so this run waits for the end and starts it again. Leaving here would leave the desktop without a bar.
-  if [ "$answer" = 124 ]; then
-    mkdir -p "$(dirname "$RESTART_STAMP")"
-    echo stopped > "$RESTART_STAMP"
+  # Invariant: a shell that took the request still ends when it gave no answer in time (timeout's 124), 40 seconds later on
+  # a busy machine, so this run waits for the end and starts it again. Leaving here would leave the desktop without a bar.
+  if [ "$killed" = 1 ]; then
     until ! desktop_shell_runs || [ "$SHELL_STOP_WAIT" -le 0 ]; do
       sleep 1
       SHELL_STOP_WAIT=$((SHELL_STOP_WAIT - 1))
+      WAITED_BEFORE=$((WAITED_BEFORE + 1))
     done
-    killed=1
   fi
   # ⚠️ A KILL THAT KILLED NOTHING IS NOT PROOF NOTHING RUNS (2026-10-15, blip's headless pane
   #    and the main machine's rule: "No running instances" is insufficient evidence for a restart).
@@ -472,7 +477,12 @@ if [ "$plugin_write_pending" = 1 ] && ! busy; then
   if ! desktop_shell_runs; then
     SHELL_STOPPED=1
   else
-    if [ "$answer" = 124 ]; then arm_waiter held; else arm_waiter failed; fi
+    if [ "$killed" = 1 ]; then
+      arm_waiter held
+    else
+      if [ "$stamp_before" = none ]; then rm -f "$RESTART_STAMP"; else echo "$stamp_before" > "$RESTART_STAMP"; fi
+      arm_waiter failed
+    fi
     echo "barbarian: could not prove the shell was stopped (one is still running) — held back; the next run tries again"
     exit 0
   fi

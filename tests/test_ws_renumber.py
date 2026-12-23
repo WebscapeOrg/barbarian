@@ -113,6 +113,29 @@ class Plan(unittest.TestCase):
             with self.subTest(order=order, dels=dels, adds=adds):
                 self.assertEqual(self.m.parse_plan(order, dels, adds, screens)[3:], (moves, deletes, added))
 
+    def test_a_new_desk_may_have_the_number_that_stands_for_it(self):
+        """The panel names a new desk by the lowest number that no desk has."""
+        for desks, order, dels, adds, added in [
+                (6, "1,2,3,4,5,6,7", [], ["7:New"], {7: "New"}),
+                (6, "7,1,2,3,4,5,6", [], ["7:New"], {1: "New"}),
+                (6, "1,2,3,4,5,6,7,8", [], ["7:New", "8:Other"], {7: "New", 8: "Other"}),
+                (9, "1,2,3,4,5,6,7,8,9,10", [], ["10:New"], {10: "New"}),
+                (9, "1,2,4,5,6,7,8,9,10", ["3:2"], ["10:New"], {9: "New"}),
+                (10, "1,2,4,5,6,7,8,9,10,12", ["3:2"], ["12:New"], {10: "New"})]:
+            with self.subTest(desks=desks, order=order, dels=dels):
+                screens = {**{n: "A" for n in range(1, desks + 1)}, 11: "B"}
+                self.assertEqual(self.m.parse_plan(order, dels, adds, screens)[5], added)
+
+    def test_a_desk_that_went_away_meanwhile_leaves_its_number_to_its_own_screen(self):
+        screens = {**{n: "A" for n in range(1, 7)}, 11: "B"}
+        self.assertEqual(self.m.parse_plan("1,2,4,5,6,11,12", ["3:2"], [], screens)[3], {4: 3, 5: 4, 6: 5})
+
+    def test_the_last_desk_of_a_screen_stays(self):
+        desks = {1: {"monitor": "A"}, 2: {"monitor": "A"}, 3: {"monitor": "B"}}
+        with self.assertRaisesRegex(self.m.Failure, "Desk 3 is the last one on its screen"):
+            self.m.refuse_a_screen_without_desks({3: 2}, desks)
+        self.m.refuse_a_screen_without_desks({2: 1, 9: 1}, desks)
+
     def test_a_new_desk_gets_one_of_its_own_screens_ten_numbers_or_is_refused(self):
         full = {**{n: "A" for n in range(1, 11)}, 11: "B"}
         with self.assertRaises(self.m.Failure):
@@ -195,6 +218,9 @@ class Files(unittest.TestCase):
         record.write_text("4\t12\tScreen B\n5\t13\tScreen B\n6\t14\tScreen B\n")
         self.m.renumber_desks_of_unplugged_screens({4: 1, 1: 2, 6: 5}, {5: 3})
         self.assertEqual(record.read_text(), "1\t12\tScreen B\n5\t14\tScreen B\n")
+        record.write_text("7\t12\tScreen B\n")
+        self.m.renumber_desks_of_unplugged_screens({6: 7}, {})
+        self.assertEqual(record.read_text(), "", "desk 7 was gone, and the desk that has its number now is another")
 
 
 class StandInHyprland:
@@ -347,6 +373,13 @@ class Pass(unittest.TestCase):
         self.assertEqual(desks.names, {**{n: f"desk {n}" for n in range(1, 7)}, 11: "desk 12"})
         self.assertEqual(desks.windows[11], ["0x12", "0x11"])
         self.assertEqual((desks.focused, desks.shown_beside), (3, 11))
+
+    def test_the_screen_that_had_the_focus_keeps_it_when_both_show_a_deleted_desk(self):
+        asked = []
+        shown = [{"name": screen, "activeWorkspace": {"id": n}} for screen, n in (("A", 3), ("B", 11))]
+        with mock.patch.object(self.m, "query", return_value=shown), mock.patch.object(self.m, "dispatch", side_effect=asked.append):
+            self.m.leave_deleted_desks({3: 2, 11: 12}, [1, 2, 12], {2: {"monitor": "A"}, 12: {"monitor": "B"}}, 3)
+        self.assertEqual([re.findall(r"\d+", each) for each in asked], [["12"], ["2"]])
 
     def test_a_desk_that_is_not_there_does_not_stop_the_others_getting_their_names(self):
         desks = StandInHyprland(own_ten=True, missing=[4])

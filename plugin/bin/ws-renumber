@@ -229,9 +229,13 @@ def screens_of(workspaces):
     return screens if len(set(screens.values())) > 1 else {}
 
 
+def ten_of(n):
+    return (n - 1) // NUMBERS_PER_SCREEN
+
+
 def spare_beside(numbers, taken):
     """The first free number after these among their screen's ten, or any free one of the ten."""
-    first = (min(numbers) - 1) // NUMBERS_PER_SCREEN * NUMBERS_PER_SCREEN + 1
+    first = ten_of(min(numbers)) * NUMBERS_PER_SCREEN + 1
     free = [n for n in range(first, first + NUMBERS_PER_SCREEN) if n not in taken]
     if not free:
         raise Failure("that screen already has all the desks it can have")
@@ -242,19 +246,31 @@ def share_out(order, everyone, fresh, screens):
     """Each desk's new number: those of one screen's desks go to that screen's desks, in their order."""
     if not screens:
         return dict(zip(order, sorted(everyone)))
-    first = next(n for n in order if n not in fresh)
-    main = screens.get(first)
+    by_ten = {ten_of(n): screen for n, screen in screens.items()}
+    main = screens.get(next(n for n in order if n not in fresh))
+
+    def screen_of(n):
+        return main if n in fresh else screens.get(n) or by_ten.get(ten_of(n), main)
+
     numbers = {}
     for n in everyone:
         if n not in fresh:
-            numbers.setdefault(screens.get(n, main), []).append(n)
-    taken = set(everyone) | set(screens)
-    for _ in fresh:
+            numbers.setdefault(screen_of(n), []).append(n)
+    taken = set(screens) | {n for n in everyone if n not in fresh}
+    while len(numbers[main]) < sum(screen_of(n) == main for n in order):
         spare = spare_beside(numbers[main], taken)
         numbers[main].append(spare)
         taken.add(spare)
     left = {screen: iter(sorted(held)) for screen, held in numbers.items()}
-    return {n: next(left[screens.get(n, main)]) for n in order}
+    return {n: next(left[screen_of(n)]) for n in order}
+
+
+def refuse_a_screen_without_desks(merges, workspaces):
+    """Each screen always shows a desk, so Hyprland would keep the last one and its number."""
+    staying = {w.get("monitor") for n, w in workspaces.items() if n not in merges}
+    for n in merges:
+        if n in workspaces and workspaces[n].get("monitor") not in staying:
+            raise Failure(f"Desk {n} is the last one on its screen, and each screen needs one.")
 
 
 def parse_plan(order_arg, delete_args, add_args=(), screens=None):
@@ -410,12 +426,13 @@ def renumber_desks_of_unplugged_screens(moves, deletes):
     if not DESKS_OF_UNPLUGGED_SCREENS.is_file():
         return
     before = DESKS_OF_UNPLUGGED_SCREENS.read_text()
+    gone = set(deletes) | (set(moves.values()) - set(moves))
     kept = []
     for line in before.splitlines(keepends=True):
         number, tab, rest = line.partition("\t")
         if not number.isdigit():
             kept.append(line)
-        elif int(number) not in deletes:
+        elif int(number) not in gone:
             kept.append(f"{moves.get(int(number), int(number))}{tab}{rest}")
     if "".join(kept) != before:
         spare = DESKS_OF_UNPLUGGED_SCREENS.with_name(".renumber-merged")
@@ -434,7 +451,7 @@ def leave_deleted_desks(merges, order, workspaces, focused):
     """Every screen that shows a deleted desk shows one that stays, or Hyprland keeps the deleted one."""
     shown = {m["name"]: m["activeWorkspace"]["id"] for m in query("monitors")}
     elsewhere = False
-    for screen, old in shown.items():
+    for screen, old in sorted(shown.items(), key=lambda each: each[1] == focused):
         if old not in merges:
             continue
         here = [n for n in order if workspaces.get(n, {}).get("monitor") == screen]
@@ -471,6 +488,7 @@ def main():
 
     workspaces = {w["id"]: w for w in query("workspaces")}
     order, merges, new_of, moves, deletes, adds = parse_plan(args.order, args.delete, args.add, screens_of(workspaces))
+    refuse_a_screen_without_desks(merges, workspaces)
     log(f"plan: order {order} · moves {moves} · deleted {deletes} · added {adds}")
     if not moves and not deletes and not adds:
         log("nothing to do")
