@@ -98,13 +98,16 @@ session_omarchy_path() {
   echo "${path:-${OMARCHY_PATH:-}}"
 }
 
-shows_another_config() { # <pid of a quickshell>
-  local arguments=() index
-  mapfile -d '' -t arguments 2>/dev/null < "/proc/$1/cmdline" || return 1
+# Omarchy always starts its shell with -p, so a quickshell without it shows something else.
+is_the_desktops_shell() { # <pid of a quickshell>
+  local arguments=() index shown
+  mapfile -d '' -t arguments 2>/dev/null < "/proc/$1/cmdline" || return 0
   for index in "${!arguments[@]}"; do
     case "${arguments[$index]}" in
-      -p|--path) [ "${arguments[$((index + 1))]:-}" != "$(session_omarchy_path)/shell" ]; return ;;
-      -c|--config) return 0 ;;
+      -p|--path)
+        shown="$(realpath -m -- "${arguments[$((index + 1))]:-}" 2>/dev/null)"
+        [ "$shown" = "$(realpath -m -- "$(session_omarchy_path)/shell")" ]
+        return ;;
     esac
   done
   return 1
@@ -115,7 +118,7 @@ desktop_shell_runs() {
   pids="$(pgrep -u "$(id -u)" -x quickshell 2>/dev/null)" || return 1
   [ -n "$pids" ] || return 0
   for pid in $pids; do
-    shows_another_config "$pid" || return 0
+    is_the_desktops_shell "$pid" && return 0
   done
   return 1
 }
@@ -137,7 +140,10 @@ session_locked() {
   # cannot answer: over a plain ssh login it prints "OMARCHY_PATH is not set", which the
   # fall-through below read as a lock, so a stranger installing over ssh had every file deferred
   # with a message blaming a lock that did not exist (found on a stock machine, 2026-09-20).
-  desktop_shell_runs || return 1
+  pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1 || return 1
+  # Any quickshell may be the one that holds the lock, so with one running an answer nobody gives still counts as a lock.
+  # Only a shell this installer stopped itself is known to hold none.
+  [ "$(cat "$RESTART_STAMP" 2>/dev/null)" = stopped ] && ! desktop_shell_runs && return 1
   status="$(omarchy-shell lock status 2>/dev/null)"
   case "$status" in
     *'"sessionLocked":true'*)  return 0 ;;   # a lock is up
@@ -297,18 +303,30 @@ arm_waiter() { # held | failed
 # shell means Dave has no bar and no lock screen, so it is started.
 SHELL_NOTE=""
 restart_shell() {
+  local owed note="and the shell restarted for the panel"
+  owed="$(cat "$RESTART_STAMP" 2>/dev/null)"
   if ! desktop_shell_runs; then
-    if [ "$(cat "$RESTART_STAMP" 2>/dev/null)" = stopped ]; then
-      omarchy-restart-shell >/dev/null 2>&1 || return 1
-      SHELL_NOTE="and the shell, down since an earlier install, is started again"
+    if [ "$owed" != stopped ]; then
+      SHELL_NOTE="and no shell was running, so the next one to start shows the panel"
       return 0
     fi
-    SHELL_NOTE="and no shell was running, so the next one to start shows the panel"
+    note="and the shell, down since an earlier install, is started again"
+  fi
+  # Invariant: omarchy-restart-shell ends the shell before it starts one, so the stamp says "stopped" from before the call.
+  # A call that failed, or was cut off, after the shell had ended then leaves a start that the next run makes.
+  SHELL_IS_DOWN=1
+  mkdir -p "$(dirname "$RESTART_STAMP")"
+  echo stopped > "$RESTART_STAMP"
+  if omarchy-restart-shell >/dev/null 2>&1; then
+    SHELL_IS_DOWN=0
+    SHELL_NOTE="$note"
     return 0
   fi
-  omarchy-restart-shell >/dev/null 2>&1 || return 1   # it refuses on its own while locked
-  SHELL_NOTE="and the shell restarted for the panel"
-  return 0
+  if desktop_shell_runs; then              # it refuses on its own while locked
+    SHELL_IS_DOWN=0
+    echo "$owed" > "$RESTART_STAMP"
+  fi
+  return 1
 }
 
 # The wallpaper engine is a long-running watcher (Restart=always), so a new copy on disk changes
@@ -371,7 +389,8 @@ install_plugin_file() { # <mode> <repo file> <live file>
   # changes both halves changes how they talk (9521d30 did), and an old panel must not drive a
   # new engine.
   case "$dest" in
-    "$PLUGIN_DIR"/*|"$ENGINE_DST") busy && { DEFERRED=$((DEFERRED + 1)); return 0; } ;;
+    "$PLUGIN_DIR"/*) if [ "$SHELL_STOPPED" = 0 ] || busy; then DEFERRED=$((DEFERRED + 1)); return 0; fi ;;
+    "$ENGINE_DST") busy && { DEFERRED=$((DEFERRED + 1)); return 0; } ;;
     *) if renumbering || { [ "$plugin_write_pending" = 1 ] && busy; }; then
          DEFERRED=$((DEFERRED + 1))
          return 0

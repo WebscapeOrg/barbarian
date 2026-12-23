@@ -130,11 +130,25 @@ class Plan(unittest.TestCase):
         screens = {**{n: "A" for n in range(1, 7)}, 11: "B"}
         self.assertEqual(self.m.parse_plan("1,2,4,5,6,11,12", ["3:2"], [], screens)[3], {4: 3, 5: 4, 6: 5})
 
+    def test_a_first_desk_that_went_away_meanwhile_leaves_its_screen_known(self):
+        screens = {**{n: "A" for n in range(2, 7)}, 11: "B", 12: "B"}
+        for order, adds, moves, added in [
+                ("1,3,2,4,5,6,11,12", [], {3: 2, 2: 3}, {}),
+                ("7,1,2,3,4,5,6,11,12", ["7:New"], {1: 2, 2: 3, 3: 4, 4: 5, 5: 6, 6: 7}, {1: "New"}),
+                ("21,3,2,4,5,6,11,12", [], {3: 2, 2: 3}, {}),
+                ("7,21,2,3,4,5,6,11,12", ["7:New"], {2: 3, 3: 4, 4: 5, 5: 6, 6: 7}, {2: "New"})]:
+            with self.subTest(order=order, adds=adds):
+                plan = self.m.parse_plan(order, [], adds, screens)
+                self.assertEqual((plan[3], plan[5]), (moves, added))
+        self.assertEqual(self.m.parse_plan("21,22", [], ["22:New"], screens)[5], {22: "New"})
+
     def test_the_last_desk_of_a_screen_stays(self):
         desks = {1: {"monitor": "A"}, 2: {"monitor": "A"}, 3: {"monitor": "B"}}
-        with self.assertRaisesRegex(self.m.Failure, "Desk 3 is the last one on its screen"):
-            self.m.refuse_a_screen_without_desks({3: 2}, desks)
-        self.m.refuse_a_screen_without_desks({2: 1, 9: 1}, desks)
+        no_desks = {-98: {"monitor": "B"}, 9: {"monitor": "B"}}
+        for workspaces in (desks, {**desks, **no_desks}):
+            with self.assertRaisesRegex(self.m.Failure, "Desk 3 is the last one on its screen"):
+                self.m.refuse_a_screen_without_desks({3: 2}, [1, 2], workspaces)
+            self.m.refuse_a_screen_without_desks({2: 1, 9: 1}, [1, 3], workspaces)
 
     def test_a_new_desk_gets_one_of_its_own_screens_ten_numbers_or_is_refused(self):
         full = {**{n: "A" for n in range(1, 11)}, 11: "B"}
@@ -236,6 +250,7 @@ class StandInHyprland:
         self.persistent = set(self.names)
         self.focused = 3
         self.reloads = 0
+        self.made_on = {}
 
     def drop_empty(self):
         for n in [n for n in self.names if not self.windows.get(n) and n not in self.persistent and n not in (self.focused, self.shown_beside)]:
@@ -309,6 +324,11 @@ class StandInHyprland:
                 held[:] = [address for address in held if address != found[2]]
             self.windows[int(found[1])].append(found[2])
             return "ok"
+        if found := re.fullmatch(r'hl.workspace_rule\(\{ workspace = "(\d+)", persistent = true, monitor = "(\w+)" \}\)', code):
+            self.names[int(found[1])] = found[1]
+            self.persistent.add(int(found[1]))
+            self.made_on[int(found[1])] = found[2]
+            return "ok"
         if found := re.fullmatch(r'hl.workspace_rule\(\{ workspace = "(\d+)", persistent = false \}\)', code):
             self.persistent.discard(int(found[1]))
             self.drop_empty()
@@ -324,7 +344,7 @@ class Pass(unittest.TestCase):
         self.m = load(self.tmp)
         self.m.SETTLE = 0
 
-    def renumber(self, desks, order, bar_follows, delete=()):
+    def renumber(self, desks, order, bar_follows, delete=(), add=()):
         def hook(moves, deletes, _adds):
             desks.configured = {moves.get(n, n): name for n, name in desks.configured.items() if n not in deletes}
 
@@ -335,7 +355,8 @@ class Pass(unittest.TestCase):
         with mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
                 mock.patch.object(self.m, "bar_follows_numbers", lambda: bar_follows), \
                 mock.patch.object(self.m, "run_hooks", hook), \
-                mock.patch.object(sys, "argv", ["ws-renumber", "--order", order, *(f"--delete={old}" for old in delete)]):
+                mock.patch.object(sys, "argv", ["ws-renumber", "--order", order, *(f"--delete={old}" for old in delete),
+                                                 *(f"--add={new}" for new in add)]):
             self.m.main()
 
     def assert_order(self, desks, order):
@@ -385,6 +406,12 @@ class Pass(unittest.TestCase):
         desks = StandInHyprland(own_ten=True, missing=[4])
         self.renumber(desks, "1,3,4,5,6,2", bar_follows=True)
         self.assertEqual(desks.names, {1: "desk 1", 2: "desk 3", 4: "desk 5", 5: "desk 6", 6: "desk 2"})
+
+
+    def test_a_new_desk_is_made_on_the_first_desks_screen_when_that_desk_is_gone(self):
+        desks = StandInHyprland(own_ten=False, missing=[1])
+        self.renumber(desks, "1,2,3,4,5,6,7", bar_follows=True, add=["7:New"])
+        self.assertEqual((desks.names[7], desks.made_on), ("New", {7: "A"}))
 
 
 class WhatTheBarFollows(unittest.TestCase):

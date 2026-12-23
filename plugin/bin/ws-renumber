@@ -221,16 +221,31 @@ def change_id(old, new):
 
 # ── the plan ─────────────────────────────────────────────────────────────────
 
+def monitors_of(workspaces):
+    return {n: w.get("monitor") for n, w in workspaces.items()}
+
+
 def screens_of(workspaces):
     """Desk number → its screen, where each screen has numbers of its own and more than one has desks."""
     if not SCREENS_WITH_NUMBERS.exists():
         return {}
-    screens = {n: w.get("monitor") for n, w in workspaces.items()}
+    screens = monitors_of(workspaces)
     return screens if len(set(screens.values())) > 1 else {}
 
 
 def ten_of(n):
     return (n - 1) // NUMBERS_PER_SCREEN
+
+
+def screen_of(n, monitors):
+    """A desk's screen. A desk that is gone counts with the others of its ten, or has none."""
+    return monitors.get(n) or next((screen for other, screen in monitors.items() if ten_of(other) == ten_of(n)), None)
+
+
+def screen_of_new_desks(order, fresh, monitors):
+    """New desks go to the first desk's screen."""
+    known = (screen_of(n, monitors) for n in order if n not in fresh)
+    return next(filter(None, known), None)
 
 
 def spare_beside(numbers, taken):
@@ -246,28 +261,24 @@ def share_out(order, everyone, fresh, screens):
     """Each desk's new number: those of one screen's desks go to that screen's desks, in their order."""
     if not screens:
         return dict(zip(order, sorted(everyone)))
-    by_ten = {ten_of(n): screen for n, screen in screens.items()}
-    main = screens.get(next(n for n in order if n not in fresh))
-
-    def screen_of(n):
-        return main if n in fresh else screens.get(n) or by_ten.get(ten_of(n), main)
-
+    main = screen_of_new_desks(order, fresh, screens)
+    home = {n: main if n in fresh else screen_of(n, screens) for n in everyone}
     numbers = {}
     for n in everyone:
         if n not in fresh:
-            numbers.setdefault(screen_of(n), []).append(n)
+            numbers.setdefault(home[n], []).append(n)
     taken = set(screens) | {n for n in everyone if n not in fresh}
-    while len(numbers[main]) < sum(screen_of(n) == main for n in order):
+    while len(numbers[main]) < sum(home[n] == main for n in order):
         spare = spare_beside(numbers[main], taken)
         numbers[main].append(spare)
         taken.add(spare)
     left = {screen: iter(sorted(held)) for screen, held in numbers.items()}
-    return {n: next(left[screen_of(n)]) for n in order}
+    return {n: next(left[home[n]]) for n in order}
 
 
-def refuse_a_screen_without_desks(merges, workspaces):
+def refuse_a_screen_without_desks(merges, order, workspaces):
     """Each screen always shows a desk, so Hyprland would keep the last one and its number."""
-    staying = {w.get("monitor") for n, w in workspaces.items() if n not in merges}
+    staying = {workspaces[n].get("monitor") for n in order if n in workspaces}
     for n in merges:
         if n in workspaces and workspaces[n].get("monitor") not in staying:
             raise Failure(f"Desk {n} is the last one on its screen, and each screen needs one.")
@@ -488,7 +499,7 @@ def main():
 
     workspaces = {w["id"]: w for w in query("workspaces")}
     order, merges, new_of, moves, deletes, adds = parse_plan(args.order, args.delete, args.add, screens_of(workspaces))
-    refuse_a_screen_without_desks(merges, workspaces)
+    refuse_a_screen_without_desks(merges, order, workspaces)
     log(f"plan: order {order} · moves {moves} · deleted {deletes} · added {adds}")
     if not moves and not deletes and not adds:
         log("nothing to do")
@@ -565,7 +576,7 @@ def main():
         for old in (old for old in existing if new_of[old] in alive):
             dispatch(f'hl.dsp.workspace.rename({{ workspace = "{new_of[old]}", '
                      f'name = {lua_string(names[old])} }})')
-        make_desks(adds, workspaces.get(existing[0], {}).get("monitor"))
+        make_desks(adds, screen_of_new_desks(order, fresh, monitors_of(workspaces)))
         # The wallpaper engine repaints on a desk SWITCH, and the pins moved under the desk on
         # screen — its picture was the right one, but a desk that was focused for a deleted one
         # was painted from its old number mid-pass. One repaint from where things now stand.
