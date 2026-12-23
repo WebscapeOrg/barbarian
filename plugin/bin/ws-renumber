@@ -221,15 +221,11 @@ def change_id(old, new):
 
 # ── the plan ─────────────────────────────────────────────────────────────────
 
-def monitors_of(workspaces):
-    return {n: w.get("monitor") for n, w in workspaces.items()}
-
-
 def screens_of(workspaces):
     """Desk number → its screen, where each screen has numbers of its own and more than one has desks."""
     if not SCREENS_WITH_NUMBERS.exists():
         return {}
-    screens = monitors_of(workspaces)
+    screens = {n: w.get("monitor") for n, w in workspaces.items()}
     return screens if len(set(screens.values())) > 1 else {}
 
 
@@ -237,14 +233,14 @@ def ten_of(n):
     return (n - 1) // NUMBERS_PER_SCREEN
 
 
-def screen_of(n, monitors):
+def screen_of(n, screens):
     """A desk's screen. A desk that is gone counts with the others of its ten, or has none."""
-    return monitors.get(n) or next((screen for other, screen in monitors.items() if ten_of(other) == ten_of(n)), None)
+    return screens.get(n) or next((screen for other, screen in screens.items() if ten_of(other) == ten_of(n)), None)
 
 
-def screen_of_new_desks(order, fresh, monitors):
+def screen_of_new_desks(order, fresh, screens):
     """New desks go to the first desk's screen."""
-    known = (screen_of(n, monitors) for n in order if n not in fresh)
+    known = (screen_of(n, screens) for n in order if n not in fresh)
     return next(filter(None, known), None)
 
 
@@ -258,11 +254,12 @@ def spare_beside(numbers, taken):
 
 
 def share_out(order, everyone, fresh, screens):
-    """Each desk's new number: those of one screen's desks go to that screen's desks, in their order."""
+    """Each desk's new number: those of one screen's desks go to that screen's desks, in their order. Desks whose screen is
+    not known keep theirs among their ten."""
     if not screens:
         return dict(zip(order, sorted(everyone)))
-    main = screen_of_new_desks(order, fresh, screens)
-    home = {n: main if n in fresh else screen_of(n, screens) for n in everyone}
+    main = screen_of_new_desks(order, fresh, screens) or ten_of(next(n for n in order if n not in fresh))
+    home = {n: main if n in fresh else screen_of(n, screens) or ten_of(n) for n in everyone}
     numbers = {}
     for n in everyone:
         if n not in fresh:
@@ -576,7 +573,8 @@ def main():
         for old in (old for old in existing if new_of[old] in alive):
             dispatch(f'hl.dsp.workspace.rename({{ workspace = "{new_of[old]}", '
                      f'name = {lua_string(names[old])} }})')
-        make_desks(adds, screen_of_new_desks(order, fresh, monitors_of(workspaces)))
+        make_desks(adds, screen_of_new_desks(order, fresh, screens_of(workspaces))
+                   or next((workspaces[n].get("monitor") for n in order if n in workspaces), None))
         # The wallpaper engine repaints on a desk SWITCH, and the pins moved under the desk on
         # screen — its picture was the right one, but a desk that was focused for a deleted one
         # was painted from its old number mid-pass. One repaint from where things now stand.

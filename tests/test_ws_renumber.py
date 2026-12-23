@@ -142,6 +142,11 @@ class Plan(unittest.TestCase):
                 self.assertEqual((plan[3], plan[5]), (moves, added))
         self.assertEqual(self.m.parse_plan("21,22", [], ["22:New"], screens)[5], {22: "New"})
 
+    def test_two_desks_that_went_away_keep_each_to_its_own_ten(self):
+        screens = {1: "A", 2: "A", 11: "B"}
+        self.assertEqual(self.m.parse_plan("1,2,11,31,21", [], [], screens)[3], {})
+        self.assertEqual(self.m.parse_plan("1,2,11,32,21,31", [], [], screens)[3], {32: 31, 31: 32})
+
     def test_the_last_desk_of_a_screen_stays(self):
         desks = {1: {"monitor": "A"}, 2: {"monitor": "A"}, 3: {"monitor": "B"}}
         no_desks = {-98: {"monitor": "B"}, 9: {"monitor": "B"}}
@@ -241,10 +246,11 @@ class StandInHyprland:
     """Desks 1 to 6 with a window on each, the config's rules for them, and Omarchy 4.5's rule that a
     screen takes a desk with windows and a number above ten back in at every reload."""
 
-    def __init__(self, own_ten, empty=(), missing=(), shown_beside=None):
+    def __init__(self, own_ten, empty=(), missing=(), shown_beside=None, on_b=()):
         self.own_ten = own_ten
         self.shown_beside = shown_beside
-        self.names = {n: f"desk {n}" for n in range(1, 7) if n not in missing}
+        self.on_b = on_b
+        self.names = {n: f"desk {n}" for n in (*on_b, *range(1, 7)) if n not in missing}
         self.windows = {n: [f"0x{n}"] for n in self.names if n not in empty}
         self.configured = dict(self.names)
         self.persistent = set(self.names)
@@ -284,7 +290,7 @@ class StandInHyprland:
         return 0, self.answer(*args)
 
     def screen(self, n):
-        return "B" if self.shown_beside and 10 < n <= 20 else "A"
+        return "B" if n in self.on_b or self.shown_beside and 10 < n <= 20 else "A"
 
     def show(self, n):
         if self.screen(n) == "B":
@@ -407,11 +413,15 @@ class Pass(unittest.TestCase):
         self.renumber(desks, "1,3,4,5,6,2", bar_follows=True)
         self.assertEqual(desks.names, {1: "desk 1", 2: "desk 3", 4: "desk 5", 5: "desk 6", 6: "desk 2"})
 
-
     def test_a_new_desk_is_made_on_the_first_desks_screen_when_that_desk_is_gone(self):
         desks = StandInHyprland(own_ten=False, missing=[1])
         self.renumber(desks, "1,2,3,4,5,6,7", bar_follows=True, add=["7:New"])
         self.assertEqual((desks.names[7], desks.made_on), ("New", {7: "A"}))
+
+    def test_a_ten_says_nothing_about_a_screen_where_the_screens_share_the_numbers(self):
+        desks = StandInHyprland(own_ten=False, missing=[1], on_b=(8,))
+        self.renumber(desks, "1,2,3,4,5,6,8,9", bar_follows=True, add=["9:New"])
+        self.assertEqual(desks.made_on, {9: "A"})
 
 
 class WhatTheBarFollows(unittest.TestCase):

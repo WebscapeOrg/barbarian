@@ -21,10 +21,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "install.sh"
 PLUGIN = ".config/omarchy/plugins/atlas.arrange"
+LAYOUT_ENGINES = ".config/omarchy/workspace-layout"
 
 STUB = """#!/usr/bin/env bash
 echo "$(basename "$0") $*" >> "$CALLS"
 {body}
+"""
+
+# What `quickshell list --all --json` prints, an answer that is no JSON where nothing runs included.
+LISTING = """if [ "$1" = list ]; then
+  [ -s "{file}" ] && cat "{file}" || echo "No running instances."
+  exit 0
+fi
 """
 
 
@@ -97,9 +105,15 @@ class Install(unittest.TestCase):
         return process.pid
 
     def stub(self, name, body):
+        if name == "quickshell":
+            body = LISTING.format(file=self.tmp / "listed") + body
         path = self.bin / name
         path.write_text(STUB.format(body=body))
         path.chmod(0o755)
+
+    def listed(self, shown):
+        """Quickshell's own list names these: pid → the shell.qml it shows."""
+        (self.tmp / "listed").write_text(json.dumps([{"pid": pid, "config_path": str(path)} for pid, path in shown.items()]))
 
     def locked(self, yes):
         self.stub("omarchy-shell", f'echo \'{{"sessionLocked":{str(bool(yes)).lower()}}}\'')
@@ -361,8 +375,8 @@ class Install(unittest.TestCase):
     def test_a_plugin_write_stops_the_shell_before_it(self):
         """The write must fire no watcher reload: stop first, restart after (2026-10-07 ×3)."""
         result = self.run_install()
-        self.assertTrue(self.called("quickshell"), result.stdout + result.stderr)
-        self.assertIn("kill", self.called("quickshell")[0])
+        self.assertTrue(self.called("quickshell kill"), result.stdout + result.stderr)
+        self.assertIn("kill", self.called("quickshell kill")[0])
         self.assertTrue(self.called("omarchy-restart-shell"))
 
     def test_a_kill_that_proves_nothing_writes_nothing(self):
@@ -426,14 +440,28 @@ class Install(unittest.TestCase):
         self.assertTrue(self.shell_alive.exists())
         self.assertFalse(self.stamp.exists())
 
-    def test_an_owed_restart_that_was_refused_stays_a_restart(self):
+    def test_an_owed_restart_that_gave_up_before_the_shell_had_ended_is_a_start_for_the_next_run(self):
         self.installed_with_a_restart_owed()
         self.stub("omarchy-restart-shell", "exit 1")
         self.assertIn("could not be restarted", self.run_install().stdout)
-        self.assertEqual(self.stamp.read_text(), "\n")
         self.shell_alive.unlink()
-        self.assertIn("no shell was running", self.run_install().stdout)
-        self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
+        self.stub("omarchy-restart-shell", ': > "$SHELL_ALIVE"')
+        self.assertIn("is started again", self.run_install().stdout)
+        self.assertTrue(self.shell_alive.exists())
+        self.assertFalse(self.stamp.exists())
+
+    def test_an_owed_restart_that_was_refused_under_a_lock_waits_for_the_unlock(self):
+        self.installed_with_a_restart_owed()
+        self.stub("omarchy-restart-shell", "exit 1")
+        self.run_install()
+        self.calls.write_text("")
+        self.locked(True)
+        self.assertIn("restarts when the screen is free", self.run_install().stdout)
+        self.assertEqual(self.called("omarchy-restart-shell") + self.called("quickshell kill"), [])
+        self.locked(False)
+        self.stub("omarchy-restart-shell", "exit 0")
+        self.assertIn("the shell restarted for the panel", self.run_install().stdout)
+        self.assertFalse(self.stamp.exists())
 
     def test_a_run_ended_during_an_owed_restart_leaves_a_waiter_and_a_start(self):
         self.installed_with_a_restart_owed()
@@ -478,23 +506,25 @@ class Install(unittest.TestCase):
         self.assertEqual(len(self.called("sleep")), 1, result.stdout + result.stderr)
         self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
 
-    def beside_the_desktops_shell(self, *arguments):
+    def beside_the_desktops_shell(self, arguments, shows=None):
         """A second quickshell, which no kill reaches. Only the desktop's shell answers for the lock."""
         other = self.running_with(*arguments)
+        self.listed({other: shows} if shows else {})
         self.stub("pgrep", f'case "$*" in *quickshell*) [ -f "$SHELL_ALIVE" ] && echo {self.desktops_shell}; echo {other} ;;'
                            ' *"-x Hyprland"*) echo 4321 ;; *) exit 1 ;; esac')
         self.stub("omarchy-shell", '[ -f "$SHELL_ALIVE" ] && echo \'{"sessionLocked":false}\'')
         self.stub("omarchy-restart-shell", ': > "$SHELL_ALIVE"')
 
-    SOMETHING_ELSE = (["-n", "-p", "/elsewhere/shell"], ["-c", "panel"], [])
+    SOMETHING_ELSE = ((["-n", "-p", "/elsewhere/shell"], None), (["-c", "panel"], "/etc/xdg/quickshell/panel/shell.qml"),
+                      ([], "/elsewhere/shell.qml"))
 
     def test_a_quickshell_that_shows_something_else_is_not_waited_for(self):
-        for arguments in self.SOMETHING_ELSE:
+        for arguments, shows in self.SOMETHING_ELSE:
             with self.subTest(arguments=arguments):
                 shutil.rmtree(self.home / PLUGIN, ignore_errors=True)
                 self.calls.write_text("")
                 self.shell_alive.touch()
-                self.beside_the_desktops_shell(*arguments)
+                self.beside_the_desktops_shell(arguments, shows)
                 result = self.run_install()
                 self.assertIn("ws-renumber", self.installed(), result.stdout + result.stderr)
                 self.assertNotIn("could not prove", result.stdout)
@@ -512,8 +542,31 @@ class Install(unittest.TestCase):
                 self.assertIn("could not prove the shell was stopped", result.stdout, result.stderr)
                 self.assertFalse((self.home / PLUGIN).exists())
 
+    def test_a_shell_that_came_back_from_a_crash_without_its_arguments_is_stopped_and_started_again(self):
+        self.desktops_shell = self.running_with()
+        self.listed({self.desktops_shell: self.bin / "shell/shell.qml"})
+        self.stub("pgrep", f'case "$*" in *quickshell*) [ -f "$SHELL_ALIVE" ] && echo {self.desktops_shell} || exit 1 ;;'
+                           ' *"-x Hyprland"*) echo 4321 ;; *) exit 1 ;; esac')
+        self.stub("quickshell", self.SLOW_TO_END)
+        self.stub("sleep", 'rm -f "$SHELL_ALIVE"')
+        result = self.run_install()
+        self.assertEqual(len(self.called("sleep")), 1, "it runs until it has ended, whatever the kill answered")
+        self.assertIn("Panel.qml", self.installed(), result.stdout + result.stderr)
+        self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
+
+    def test_a_quickshell_that_nothing_explains_counts_as_the_desktops(self):
+        self.stub("quickshell", "exit 1")
+        for listing in ("", "[]", "not a list"):
+            with self.subTest(listing=listing):
+                (self.tmp / "listed").write_text(listing)
+                shell = self.running_with()
+                self.stub("pgrep", f'case "$*" in *quickshell*) echo {shell} ;; *"-x Hyprland"*) echo 4321 ;; *) exit 1 ;; esac')
+                result = self.run_install()
+                self.assertIn("could not prove the shell was stopped", result.stdout, result.stderr)
+                self.assertFalse((self.home / PLUGIN).exists())
+
     def test_a_shell_this_installer_took_down_is_started_again_beside_another_quickshell(self):
-        self.beside_the_desktops_shell()
+        self.beside_the_desktops_shell([], "/elsewhere/shell.qml")
         self.run_install()
         self.shell_alive.unlink()
         self.stamp.write_text("stopped\n")
@@ -522,29 +575,42 @@ class Install(unittest.TestCase):
         self.assertEqual(len(self.called("omarchy-restart-shell")), 1, result.stdout + result.stderr)
         self.assertFalse(self.stamp.exists())
 
-    def test_a_lock_nobody_answers_for_counts_while_any_quickshell_runs(self):
+    def test_a_lock_nobody_answers_for_counts_while_a_quickshell_runs_that_may_hold_it(self):
         for answer in ('echo \'{"sessionLocked":true}\'', "exit 1"):
-            for arguments in self.SOMETHING_ELSE:
-                with self.subTest(answer=answer, arguments=arguments):
+            for arguments, shows in (([], None), ([], self.bin / "shell/shell.qml"), (["-p", f"{self.bin}/shell"], None)):
+                with self.subTest(answer=answer, arguments=arguments, shows=shows):
                     self.calls.write_text("")
                     self.shell_alive.unlink(missing_ok=True)
-                    self.beside_the_desktops_shell(*arguments)
+                    self.beside_the_desktops_shell(arguments, shows)
                     self.stub("omarchy-shell", answer)
                     result = self.run_install()
                     self.assertFalse((self.home / PLUGIN).exists())
                     self.assertIn("held back", result.stdout, result.stderr)
-                    self.assertEqual(self.called("quickshell") + self.called("omarchy-restart-shell"), [])
+                    self.assertEqual(self.called("quickshell kill") + self.called("omarchy-restart-shell"), [])
                     self.assertTrue(self.called("systemd-run"))
+
+    def test_a_quickshell_that_shows_something_else_holds_no_lock(self):
+        for arguments, shows in self.SOMETHING_ELSE:
+            with self.subTest(arguments=arguments):
+                shutil.rmtree(self.home / PLUGIN, ignore_errors=True)
+                self.shell_alive.unlink(missing_ok=True)
+                self.beside_the_desktops_shell(arguments, shows)
+                self.stub("omarchy-shell", "exit 1")
+                result = self.run_install()
+                self.assertIn("Panel.qml", self.installed(), result.stdout + result.stderr)
+                self.assertNotIn("held back", result.stdout)
 
     def test_a_panel_that_closes_after_the_shell_was_left_running_lets_no_file_in(self):
         self.stub("hyprctl", f'[ -e "{self.tmp}/closed" ] && echo "[]" || echo \'[{{"namespace": "omarchy-keyboard-panel"}}]\'; : > "{self.tmp}/closed"')
         result = self.run_install()
         self.assertFalse((self.home / PLUGIN).exists())
+        self.assertFalse((self.home / LAYOUT_ENGINES / "ws-layout").exists(), "a new engine would run under the old panel")
         self.assertIn("held back", result.stdout, result.stderr)
-        self.assertEqual(self.called("quickshell") + self.called("omarchy-restart-shell"), [])
+        self.assertEqual(self.called("quickshell kill") + self.called("omarchy-restart-shell"), [])
         self.assertTrue(self.called("systemd-run"))
         self.run_install()
         self.assertIn("ws-renumber", self.installed())
+        self.assertTrue((self.home / LAYOUT_ENGINES / "ws-layout").exists())
 
     def test_a_run_ended_while_it_waits_for_the_shell_leaves_a_waiter_and_a_stamp(self):
         for ending, status in ((signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 129)):
@@ -815,7 +881,7 @@ class Install(unittest.TestCase):
         (self.calls).write_text("")
         result = self.run_install()
         self.assertFalse(self.called("omarchy-restart-shell"))
-        self.assertFalse(self.called("quickshell"))
+        self.assertFalse(self.called("quickshell kill"))
         self.assertNotIn("restart", result.stdout)
 
     def retired_switches(self):
@@ -926,7 +992,7 @@ class Install(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("is being edited", result.stderr)
         self.assertFalse((self.home / PLUGIN).exists())
-        self.assertFalse(self.called("quickshell"))
+        self.assertFalse(self.called("quickshell kill"))
 
     def commit_the_copy(self):
         repo = self.repo_copy().parent
@@ -1064,8 +1130,9 @@ class Install(unittest.TestCase):
         self.lock_for_polls(362)
         result = self.run_install("--when-unlocked")
         self.assertEqual(self.waiter_sleeps(), ["10"] * 360 + ["30", "30"], result.stdout)
-        # One for the fresh wait on the hour, one for the fresh run, two for that run's shell stop.
-        self.assertEqual(len([c for c in self.called("systemctl") if "show-environment" in c]), 4)
+        # One for each lock question, and one for the fresh wait on the hour, one for the fresh run, two for that run's shell stop.
+        asked = int((self.tmp / "lock-count").read_text())
+        self.assertEqual(len([c for c in self.called("systemctl") if "show-environment" in c]) - asked, 4)
         self.assertIn("Panel.qml", self.installed(), result.stdout + result.stderr)
 
     def test_by_default_the_waiter_outlasts_a_night(self):

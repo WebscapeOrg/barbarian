@@ -98,27 +98,28 @@ session_omarchy_path() {
   echo "${path:-${OMARCHY_PATH:-}}"
 }
 
-# Omarchy always starts its shell with -p, so a quickshell without it shows something else.
-is_the_desktops_shell() { # <pid of a quickshell>
-  local arguments=() index shown
-  mapfile -d '' -t arguments 2>/dev/null < "/proc/$1/cmdline" || return 0
+# Quickshell's own list knows a shell that came back from a crash, which has lost its arguments.
+shown_by() { # <pid of a quickshell> <Quickshell's own list>
+  local arguments=() index path
+  path="$(jq -r --argjson pid "$1" '.[] | select(.pid == $pid) | .config_path' <<<"$2" 2>/dev/null)"
+  [ -n "$path" ] && { echo "$path"; return; }
+  mapfile -d '' -t arguments 2>/dev/null < "/proc/$1/cmdline"
   for index in "${!arguments[@]}"; do
-    case "${arguments[$index]}" in
-      -p|--path)
-        shown="$(realpath -m -- "${arguments[$((index + 1))]:-}" 2>/dev/null)"
-        [ "$shown" = "$(realpath -m -- "$(session_omarchy_path)/shell")" ]
-        return ;;
-    esac
+    case "${arguments[$index]}" in -p|--path) echo "${arguments[$((index + 1))]:-}"; return ;; esac
   done
-  return 1
 }
 
+# Invariant: a quickshell that nothing explains counts as the desktop's, because a file written beside a running one crashes it.
 desktop_shell_runs() {
-  local pids pid
+  local pids pid listed folder shown
   pids="$(pgrep -u "$(id -u)" -x quickshell 2>/dev/null)" || return 1
   [ -n "$pids" ] || return 0
+  listed="$(timeout 5 quickshell list --all --json 2>/dev/null)"
+  folder="$(realpath -m -- "$(session_omarchy_path)/shell")"
   for pid in $pids; do
-    is_the_desktops_shell "$pid" && return 0
+    shown="$(shown_by "$pid" "$listed")"
+    [ -n "$shown" ] || return 0
+    case "$(realpath -m -- "$shown")/" in "$folder"/*) return 0 ;; esac
   done
   return 1
 }
@@ -140,10 +141,7 @@ session_locked() {
   # cannot answer: over a plain ssh login it prints "OMARCHY_PATH is not set", which the
   # fall-through below read as a lock, so a stranger installing over ssh had every file deferred
   # with a message blaming a lock that did not exist (found on a stock machine, 2026-09-20).
-  pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1 || return 1
-  # Any quickshell may be the one that holds the lock, so with one running an answer nobody gives still counts as a lock.
-  # Only a shell this installer stopped itself is known to hold none.
-  [ "$(cat "$RESTART_STAMP" 2>/dev/null)" = stopped ] && ! desktop_shell_runs && return 1
+  desktop_shell_runs || return 1
   status="$(omarchy-shell lock status 2>/dev/null)"
   case "$status" in
     *'"sessionLocked":true'*)  return 0 ;;   # a lock is up
@@ -322,10 +320,7 @@ restart_shell() {
     SHELL_NOTE="$note"
     return 0
   fi
-  if desktop_shell_runs; then              # it refuses on its own while locked
-    SHELL_IS_DOWN=0
-    echo "$owed" > "$RESTART_STAMP"
-  fi
+  desktop_shell_runs && SHELL_IS_DOWN=0    # it refuses on its own while locked
   return 1
 }
 
@@ -371,6 +366,8 @@ for manifest in "$HOME"/.config/caboodle/switches/reptile-*.json; do
 done
 rm -f -- "$HOME/.local/bin/reptile-feature" || retired_switches_left="$retired_switches_left  $HOME/.local/bin/reptile-feature"$'\n'
 
+plugin_files_wait() { [ "$SHELL_STOPPED" = 0 ] || busy; }
+
 DEFERRED=0
 WRITE_FAILED=""
 REPAIR_FAILED=0
@@ -389,9 +386,9 @@ install_plugin_file() { # <mode> <repo file> <live file>
   # changes both halves changes how they talk (9521d30 did), and an old panel must not drive a
   # new engine.
   case "$dest" in
-    "$PLUGIN_DIR"/*) if [ "$SHELL_STOPPED" = 0 ] || busy; then DEFERRED=$((DEFERRED + 1)); return 0; fi ;;
+    "$PLUGIN_DIR"/*) plugin_files_wait && { DEFERRED=$((DEFERRED + 1)); return 0; } ;;
     "$ENGINE_DST") busy && { DEFERRED=$((DEFERRED + 1)); return 0; } ;;
-    *) if renumbering || { [ "$plugin_write_pending" = 1 ] && busy; }; then
+    *) if renumbering || { [ "$plugin_write_pending" = 1 ] && plugin_files_wait; }; then
          DEFERRED=$((DEFERRED + 1))
          return 0
        fi ;;
