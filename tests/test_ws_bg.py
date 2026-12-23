@@ -222,10 +222,12 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
         self.assertEqual(self.pinned("dog"), {"ws1.jpg": str(dog / "2-b.jpg")})
 
     def test_a_picture_that_an_update_renamed_is_not_a_choice(self):
-        for name in ("1-a.webp", "4-a.webp"):
-            (self.theme_bg / name).write_bytes(b"")
-        self.live(f'rm "{self.theme_bg}/1-a.jpg"', f'choose "{self.theme_bg}/1-a.webp"',
-                  f'rm "{self.theme_bg}/1-a.webp"', f'choose "{self.theme_bg}/4-a.webp"')
+        shipped = self.themes / "cat/backgrounds"
+        for folder in (self.theme_bg, shipped):
+            for name in ("1-a.webp", "4-a.webp"):
+                (folder / name).write_bytes(b"")
+        self.live(f'rm "{shipped}/1-a.jpg"', f'choose "{self.theme_bg}/1-a.webp"',
+                  f'rm "{shipped}/1-a.webp"', f'choose "{self.theme_bg}/4-a.webp"')
         self.assertEqual(self.pinned(), {})
 
     def test_pictures_that_differ_only_in_their_number_can_be_chosen(self):
@@ -250,10 +252,20 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
         self.assertEqual(self.pinned(), {"ws1.jpg": str(holiday), "ws2.png": str(sea)})
 
     def test_a_pin_to_a_drive_that_is_away_stays_whatever_its_folder_is_called(self):
-        away = self.home / "usb/backgrounds/3-c.jpg"
-        self.pin(1, away)
-        self.run_script(self.wsbg / ENGINE.name, "apply", 1)
-        self.assertEqual(self.pinned(), {"ws1.jpg": str(away)})
+        for folder in ("usb/backgrounds", "usb/omarchy"):
+            with self.subTest(folder):
+                away = self.home / folder / "3-c.jpg"
+                (self.pins / "ws1.jpg").unlink(missing_ok=True)
+                self.pin(1, away)
+                self.run_script(self.wsbg / ENGINE.name, "apply", 1)
+                self.assertEqual(self.pinned(), {"ws1.jpg": str(away)})
+
+    def test_a_choice_made_on_another_screen_is_for_the_desk_in_front_there(self):
+        self.pin(1, self.themes / "cat/backgrounds/2-b.jpg")
+        self.live('echo "focusedmonv2>>HDMI-A-1,2"', "wait_for painted 2", f'choose "{self.theme_bg}/3-c.jpg"',
+                  'echo "focusedmonv2>>DP-1,1"', "wait_for painted 1")
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/2-b.jpg"),
+                                         "ws2.jpg": str(self.themes / "cat/backgrounds/3-c.jpg")})
 
     def test_a_desk_that_is_no_longer_on_screen_is_not_painted(self):
         self.stub("hyprctl", """echo '{"id": 2, "name": "2"}'""")

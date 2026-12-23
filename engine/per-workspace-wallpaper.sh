@@ -88,7 +88,10 @@ repair_pin() { # <pin file> <theme name>
     case "$target" in "$STATE"/theme/*) ;; *) return 0 ;; esac
   fi
   # Invariant: a picture of Dave's from anywhere else can be back later, when its drive is, so its pin stays.
-  case "$target" in */omarchy/*|"${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}"/*) ;; *) return 0 ;; esac
+  case "$target" in
+    "$HOME"/.config/omarchy/*|"$HOME"/.local/*/omarchy/*|"${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}"/*) ;;
+    *) return 0 ;;
+  esac
   stem="${target##*/}"; stem="${stem%.*}"
   found=""
   for base in "$HOME/.config/omarchy/backgrounds/$theme" "$HOME/.config/omarchy/themes/$theme/backgrounds" \
@@ -325,7 +328,7 @@ keep_choice() {
   fi
   remember_painted "$desk" "$link" && [ "$theme_then" = "$theme_now" ] || return 0
   # Invariant: an update of Omarchy that renames a theme's pictures moves the link along, and nobody chose that.
-  [ -e "$ours" ] || [ "$(picture_name "$link")" != "$(picture_name "$ours")" ] || return 0
+  lasting_copy "$ours" >/dev/null || [ "$(picture_name "$link")" != "$(picture_name "$ours")" ] || return 0
   pin_to "$desk" "$link" "$ours"
 }
 
@@ -392,6 +395,13 @@ events() {
   socat -U - "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" 2>/dev/null
   kill "$link_watch" 2>/dev/null
 }
+follow_to_another_screen() { # <its desk>
+  keep_choice
+  case "$1" in
+    ''|*[!0-9]*) rm -f -- "$PAINTED" ;;
+    *) remember_painted "$1" "$(readlink "$STATE/background")" ;;
+  esac
+}
 switch_to() {
   keep_choice
   apply "$1"
@@ -402,5 +412,6 @@ events |
     case "$line" in
       "moved>>background") in_turn keep_choice ;;
       "workspacev2>>"*) in_turn switch_to "${line#workspacev2>>}" ;;
+      "focusedmonv2>>"*) in_turn follow_to_another_screen "${line##*,}" ;;
     esac
   done
