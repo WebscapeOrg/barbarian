@@ -10,6 +10,7 @@ are never touched: `omarchy-shell` answers whatever the test says the lock is, a
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -382,6 +383,61 @@ class Install(unittest.TestCase):
         self.assertFalse(self.called("omarchy-restart-shell"))
         self.shell_alive.unlink()
         self.run_install()
+        self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
+
+    def test_a_first_shell_that_ends_at_once_does_not_hide_a_second_that_does_not(self):
+        self.stub("quickshell", f'[ -e "{self.tmp}/one-gone" ] && {{ [ -f "$SHELL_ALIVE" ] && exit 124; exit 1; }}; : > "{self.tmp}/one-gone"')
+        self.stub("sleep", 'rm -f "$SHELL_ALIVE"')
+        result = self.run_install()
+        self.assertEqual(len(self.called("sleep")), 1, result.stdout + result.stderr)
+        self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
+
+    def running_with(self, *arguments):
+        """The pid of a process that has these arguments."""
+        program = self.tmp / "long-running"
+        program.write_text("import time\ntime.sleep(300)\n")
+        process = subprocess.Popen([sys.executable, str(program), *arguments])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process.pid
+
+    def test_a_quickshell_that_shows_something_else_does_not_count_as_the_desktops(self):
+        for arguments, counts in ((["-n", "-p", "/elsewhere/shell"], False), (["-c", "panel"], False),
+                                  (["-n", "-p", f"{self.bin}/shell"], True), ([], True)):
+            with self.subTest(arguments=arguments):
+                shutil.rmtree(self.home / PLUGIN, ignore_errors=True)
+                self.calls.write_text("")
+                other = self.running_with(*arguments)
+                self.stub("pgrep", f'case "$*" in *quickshell*) echo {other} ;; *"-x Hyprland"*) echo 4321 ;; *) exit 1 ;; esac')
+                self.stub("quickshell", "exit 1")
+                result = self.run_install()
+                self.assertEqual("could not prove the shell was stopped" in result.stdout, counts, result.stdout + result.stderr)
+                self.assertEqual((self.home / PLUGIN).exists(), not counts)
+                self.assertEqual(len(self.called("omarchy-restart-shell")), 0 if counts else 1)
+
+    def test_a_run_ended_while_it_waits_for_the_shell_leaves_a_waiter_and_a_stamp(self):
+        for ending, status in ((signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 129)):
+            with self.subTest(ending=ending):
+                self.calls.write_text("")
+                self.stub("quickshell", self.SLOW_TO_END)
+                waits = self.tmp / f"waits-{status}"
+                self.stub("sleep", f': > "{waits}"; exec /usr/bin/sleep 0.1')
+                run = subprocess.Popen([str(SCRIPT)], env=self.waiter_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+                self.addCleanup(run.kill)
+                while not waits.exists() and run.poll() is None:
+                    time.sleep(0.02)
+                run.send_signal(ending)
+                self.assertEqual(run.wait(timeout=30), status)
+                self.assertIn("--when-unlocked", "".join(self.called("systemd-run")))
+                self.assertEqual((self.home / ".local/state/omarchy/barbarian-restart-owed").read_text(), "stopped\n")
+
+    def test_a_shell_that_outlasts_the_waiters_own_run_is_waited_for_again(self):
+        self.stub("quickshell", self.SLOW_TO_END)
+        self.stub("sleep", f'echo >> "{self.tmp}/slept"; [ "$(wc -l < "{self.tmp}/slept")" -lt 5 ] || rm -f "$SHELL_ALIVE"')
+        result = self.run_install(extra={"BARBARIAN_WAITER": "1", "BARBARIAN_SHELL_STOP_WAIT": "2", "BARBARIAN_UNLOCK_POLL": "1"})
+        self.assertIn("could not prove the shell was stopped", result.stdout)
+        self.assertIn("Panel.qml", self.installed(), result.stdout + result.stderr)
         self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
 
     def test_a_locked_run_writes_no_plugin_file_and_arms_the_waiter(self):

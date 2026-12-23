@@ -160,7 +160,7 @@ panel_open() {
 }
 
 # A desk renumber runs detached, outliving the panel, and spends a few seconds with the desks
-# parked at spare ids between two config reloads. Nothing is installed into that window.
+# parked at spare ids. Nothing is installed into that window.
 renumbering() {
   pgrep -u "$(id -u)" -f '[b]in/ws-renumber' >/dev/null 2>&1
 }
@@ -242,9 +242,15 @@ wait_again() {
   exec env BARBARIAN_WAIT_AGAIN=1 BARBARIAN_UNLOCK_WAITED="$WAITED_BEFORE" "$BASH" "$HERE/install.sh" --when-unlocked
 }
 trap 'if [ "$WAIT_AGAIN" = 1 ]; then wait_again; fi' EXIT
-trap 'WAIT_AGAIN=0; exit 129' HUP
-trap 'WAIT_AGAIN=0; exit 130' INT
-trap 'WAIT_AGAIN=0; exit 143' TERM
+SHELL_IS_DOWN=0
+ended_by_a_signal() { # <exit status>
+  WAIT_AGAIN=0
+  if [ "$SHELL_IS_DOWN" = 1 ]; then IS_WAITER=0 arm_waiter failed; fi
+  exit "$1"
+}
+trap 'ended_by_a_signal 129' HUP
+trap 'ended_by_a_signal 130' INT
+trap 'ended_by_a_signal 143' TERM
 
 arm_waiter() { # held | failed
   if [ "$IS_WAITER" = 1 ]; then
@@ -258,12 +264,40 @@ arm_waiter() { # held | failed
     "$HERE/install.sh" --when-unlocked >/dev/null 2>&1
 }
 
+session_omarchy_path() {
+  local path
+  path="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^OMARCHY_PATH=//p' | tail -n 1)"
+  echo "${path:-${OMARCHY_PATH:-}}"
+}
+
+shows_another_config() { # <pid of a quickshell>
+  local arguments=() index
+  mapfile -d '' -t arguments 2>/dev/null < "/proc/$1/cmdline" || return 1
+  for index in "${!arguments[@]}"; do
+    case "${arguments[$index]}" in
+      -p|--path) [ "${arguments[$((index + 1))]:-}" != "$(session_omarchy_path)/shell" ]; return ;;
+      -c|--config) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+desktop_shell_runs() {
+  local pids pid
+  pids="$(pgrep -u "$(id -u)" -x quickshell 2>/dev/null)" || return 1
+  [ -n "$pids" ] || return 0
+  for pid in $pids; do
+    shows_another_config "$pid" || return 0
+  done
+  return 1
+}
+
 # Nothing running is nothing to restart: the next shell to start reads the new files anyway. Except
 # when this installer stopped it and could not start it again (the stamp says "stopped"): then no
 # shell means Dave has no bar and no lock screen, so it is started.
 SHELL_NOTE=""
 restart_shell() {
-  if ! pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1; then
+  if ! desktop_shell_runs; then
     if [ "$(cat "$RESTART_STAMP" 2>/dev/null)" = stopped ]; then
       omarchy-restart-shell >/dev/null 2>&1 || return 1
       SHELL_NOTE="and the shell, down since an earlier install, is started again"
@@ -410,27 +444,24 @@ done
 
 SHELL_STOPPED=0
 if [ "$plugin_write_pending" = 1 ] && ! busy; then
-  omarchy_path="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^OMARCHY_PATH=//p' | tail -n 1)"
-  : "${omarchy_path:=$OMARCHY_PATH}"
+  shell_config="$(session_omarchy_path)/shell"
+  desktop_shell_runs && SHELL_IS_DOWN=1
   killed=0
   answer=0
   while [ "$answer" = 0 ]; do
-    timeout 5 quickshell kill -p "$omarchy_path/shell" --any-display >/dev/null 2>&1 || answer=$?
+    timeout 5 quickshell kill -p "$shell_config" --any-display >/dev/null 2>&1 || answer=$?
     [ "$answer" = 0 ] && killed=1
   done
   # Invariant: a shell that took the request and gave no answer in time (timeout's 124) still ends, 40 seconds later on a
   # busy machine, so this run waits for the end and starts it again. Leaving here would leave the desktop without a bar.
-  if [ "$killed" = 0 ] && [ "$answer" = 124 ]; then
-    until ! pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1 || [ "$SHELL_STOP_WAIT" -le 0 ]; do
+  if [ "$answer" = 124 ]; then
+    mkdir -p "$(dirname "$RESTART_STAMP")"
+    echo stopped > "$RESTART_STAMP"
+    until ! desktop_shell_runs || [ "$SHELL_STOP_WAIT" -le 0 ]; do
       sleep 1
       SHELL_STOP_WAIT=$((SHELL_STOP_WAIT - 1))
     done
-    if pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1; then
-      mkdir -p "$(dirname "$RESTART_STAMP")"
-      echo stopped > "$RESTART_STAMP"
-    else
-      killed=1
-    fi
+    killed=1
   fi
   # ⚠️ A KILL THAT KILLED NOTHING IS NOT PROOF NOTHING RUNS (2026-10-15, blip's headless pane
   #    and the main machine's rule: "No running instances" is insufficient evidence for a restart).
@@ -438,11 +469,11 @@ if [ "$plugin_write_pending" = 1 ] && ! busy; then
   #    an IPC hiccup — the watcher is still alive, and writing would race its reload: the very
   #    crash this stop exists to prevent. pgrep is the cross-check; a shell still standing
   #    means this run writes nothing and the waiter retries.
-  if [ "$killed" = 1 ] || ! pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1; then
+  if ! desktop_shell_runs; then
     SHELL_STOPPED=1
   else
-    arm_waiter failed
-    echo "barbarian: could not prove the shell was stopped (no kill landed and one is running) — held back; the next run tries again"
+    if [ "$answer" = 124 ]; then arm_waiter held; else arm_waiter failed; fi
+    echo "barbarian: could not prove the shell was stopped (one is still running) — held back; the next run tries again"
     exit 0
   fi
 fi
@@ -690,6 +721,7 @@ RESTART_OWED=0
 # run's one and only reload; the crash race cannot exist.
 if [ "$SHELL_STOPPED" = 1 ]; then
   if omarchy-restart-shell >/dev/null 2>&1; then
+    SHELL_IS_DOWN=0
     rm -f "$RESTART_STAMP"
     SHELL_NOTE="and the shell restarted for the panel"
   else

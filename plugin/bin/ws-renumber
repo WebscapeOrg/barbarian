@@ -18,6 +18,10 @@ the Nth smallest of those numbers, so after a delete the numbers close up and SU
 the Nth desk on the bar, and a new desk put first takes 1 while the rest move up one. A workspace
 that is not a desk (the workout's 9, a second screen's 10) is never touched.
 
+Where Omarchy gives each screen ten numbers of its own (4.5 and later), the desks of each screen
+share out only the numbers that screen's desks had, because Omarchy takes a desk with another
+screen's number back in at the next reload. There the order holds within each screen.
+
 A NEW DESK IS MADE LAST, once every other desk has its number. Where a hook has written it into the
 config, the final reload makes it; anywhere else it is made here, persistent until Hyprland next
 reloads its config — a machine without a desk table has nowhere to keep an empty desk.
@@ -40,9 +44,9 @@ Quickshell 0.3.0, 2026-09-19, and again on Quickshell 0.3.2.r7, 2026-12-23:
      their final numbers and the config is reloaded again (the bar drops the parked ones and learns
      the final ones). One reload leaves that bar counting the windows of one desk against another.
      A newer Quickshell follows the event, and there the desks go from the spare numbers straight to
-     their final ones, before the one reload. They must: Omarchy 4.5 gives each screen ten numbers of
-     its own, and at every reload it takes a desk with a number outside them back in, so a desk that
-     is parked across a reload is no longer where it was put.
+     their final ones, before the one reload. They go the same way wherever each screen has ten
+     numbers of its own, whichever Quickshell is there: at every reload Omarchy takes a desk with a
+     number outside them back in, so a desk that is parked across a reload is not where it was put.
   3. change_id forgets a name that came from a rule, and a rule cannot rename a workspace that
      already exists. So every desk is renamed explicitly, last.
 Hyprland's own config auto-reload is paused for the whole pass: the hook below rewrites config
@@ -63,9 +67,10 @@ What this script moves itself, because Barbarian or stock Omarchy own it:
   · the Auto wallpaper's image number per desk (workspace-backgrounds/auto-index, read by
     per-workspace-wallpaper.sh), so an Auto desk keeps its picture wherever it moves
   · stock Omarchy's per-desk tiling layout (SUPER+L), ~/.local/state/omarchy/workspace-layouts/<N>.lua
+  · stock Omarchy's record of the desks that came from a screen that is unplugged, monitor-workspaces-merged
 
 --dry-run prints the plan and changes nothing. For tests, WS_RENUMBER_BACKGROUNDS,
-WS_RENUMBER_LAYOUTS and WS_RENUMBER_HOOKS point it at other folders, and
+WS_RENUMBER_LAYOUTS, WS_RENUMBER_SCREENS and WS_RENUMBER_HOOKS point it at other folders, and
 HYPRLAND_INSTANCE_SIGNATURE at another Hyprland.
 """
 
@@ -84,6 +89,10 @@ BACKGROUNDS = Path(os.environ.get("WS_RENUMBER_BACKGROUNDS")
                    or HOME / ".config/omarchy/workspace-backgrounds")
 LAYOUTS = Path(os.environ.get("WS_RENUMBER_LAYOUTS")
                or HOME / ".local/state/omarchy/workspace-layouts")
+SCREENS = Path(os.environ.get("WS_RENUMBER_SCREENS") or HOME / ".local/state/omarchy")
+SCREENS_WITH_NUMBERS = SCREENS / "monitor-workspaces"
+DESKS_OF_UNPLUGGED_SCREENS = SCREENS / "monitor-workspaces-merged"
+NUMBERS_PER_SCREEN = 10
 HOOKS = Path(os.environ.get("WS_RENUMBER_HOOKS") or HOME / ".config/omarchy/hooks")
 HOOK_NAME = "workspaces-renumbered"
 LOG = HOME / ".local/state/omarchy/barbarian-renumber.log"
@@ -195,7 +204,10 @@ def unsettle_focus(n, name, reloads):
 def bar_follows_numbers():
     """True where Quickshell handles Hyprland's event for a changed number, and where there is none."""
     program = shutil.which("quickshell") or shutil.which("qs")
-    return program is None or NUMBER_CHANGE_EVENT in Path(program).read_bytes()
+    try:
+        return program is None or NUMBER_CHANGE_EVENT in Path(program).read_bytes()
+    except OSError:
+        return False
 
 
 def let_go(numbers):
@@ -209,7 +221,43 @@ def change_id(old, new):
 
 # ── the plan ─────────────────────────────────────────────────────────────────
 
-def parse_plan(order_arg, delete_args, add_args=()):
+def screens_of(workspaces):
+    """Desk number → its screen, where each screen has numbers of its own and more than one has desks."""
+    if not SCREENS_WITH_NUMBERS.exists():
+        return {}
+    screens = {n: w.get("monitor") for n, w in workspaces.items()}
+    return screens if len(set(screens.values())) > 1 else {}
+
+
+def spare_beside(numbers, taken):
+    """The first free number after these among their screen's ten, or any free one of the ten."""
+    first = (min(numbers) - 1) // NUMBERS_PER_SCREEN * NUMBERS_PER_SCREEN + 1
+    free = [n for n in range(first, first + NUMBERS_PER_SCREEN) if n not in taken]
+    if not free:
+        raise Failure("that screen already has all the desks it can have")
+    return next((n for n in free if n > max(numbers)), free[0])
+
+
+def share_out(order, everyone, fresh, screens):
+    """Each desk's new number: those of one screen's desks go to that screen's desks, in their order."""
+    if not screens:
+        return dict(zip(order, sorted(everyone)))
+    first = next(n for n in order if n not in fresh)
+    main = screens.get(first)
+    numbers = {}
+    for n in everyone:
+        if n not in fresh:
+            numbers.setdefault(screens.get(n, main), []).append(n)
+    taken = set(everyone) | set(screens)
+    for _ in fresh:
+        spare = spare_beside(numbers[main], taken)
+        numbers[main].append(spare)
+        taken.add(spare)
+    left = {screen: iter(sorted(held)) for screen, held in numbers.items()}
+    return {n: next(left[screens.get(n, main)]) for n in order}
+
+
+def parse_plan(order_arg, delete_args, add_args=(), screens=None):
     """new_of covers every desk in the order, a new one by its spare number; moves only the desks
     that exist, since a new desk has nothing to move; adds is final number → name."""
     order = [int(n) for n in order_arg.split(",") if n.strip() != ""]
@@ -242,8 +290,7 @@ def parse_plan(order_arg, delete_args, add_args=()):
             raise Failure(f"Desk {old}'s windows are meant for desk {into}, which is not staying.")
         if into in fresh:
             raise Failure(f"Desk {old}'s windows are meant for a desk that does not exist yet.")
-    slots = sorted(everyone)[:len(order)]
-    new_of = {old: slots[i] for i, old in enumerate(order)}
+    new_of = share_out(order, everyone, fresh, screens)
     moves = {old: new for old, new in new_of.items() if old != new and old not in fresh}
     deletes = {old: new_of[into] for old, into in merges.items()}
     adds = {new_of[n]: name for n, name in fresh.items()}
@@ -358,11 +405,43 @@ def renumber_layouts(moves, deletes):
         path.write_text(re.sub(r'workspace\s*=\s*"%d"' % old, f'workspace = "{moves[old]}"', text))
 
 
+def renumber_desks_of_unplugged_screens(moves, deletes):
+    """Omarchy sends each of these desks back to its screen by the number in the first column."""
+    if not DESKS_OF_UNPLUGGED_SCREENS.is_file():
+        return
+    before = DESKS_OF_UNPLUGGED_SCREENS.read_text()
+    kept = []
+    for line in before.splitlines(keepends=True):
+        number, tab, rest = line.partition("\t")
+        if not number.isdigit():
+            kept.append(line)
+        elif int(number) not in deletes:
+            kept.append(f"{moves.get(int(number), int(number))}{tab}{rest}")
+    if "".join(kept) != before:
+        spare = DESKS_OF_UNPLUGGED_SCREENS.with_name(".renumber-merged")
+        spare.write_text("".join(kept))
+        os.replace(spare, DESKS_OF_UNPLUGGED_SCREENS)
+
+
 # ── the live desks ───────────────────────────────────────────────────────────
 
 def plain_name(workspace):
     name = str(workspace.get("name") or "")
     return name == "" or name == str(workspace["id"])
+
+
+def leave_deleted_desks(merges, order, workspaces, focused):
+    """Every screen that shows a deleted desk shows one that stays, or Hyprland keeps the deleted one."""
+    shown = {m["name"]: m["activeWorkspace"]["id"] for m in query("monitors")}
+    elsewhere = False
+    for screen, old in shown.items():
+        if old not in merges:
+            continue
+        here = [n for n in order if workspaces.get(n, {}).get("monitor") == screen]
+        dispatch(f'hl.dsp.focus({{ workspace = "{merges[old] if merges[old] in here or not here else here[0]}" }})')
+        elsewhere = elsewhere or old != focused
+    if elsewhere and focused not in merges:
+        dispatch(f'hl.dsp.focus({{ workspace = "{focused}" }})')
 
 
 def make_desks(adds, monitor):
@@ -390,7 +469,8 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    order, merges, new_of, moves, deletes, adds = parse_plan(args.order, args.delete, args.add)
+    workspaces = {w["id"]: w for w in query("workspaces")}
+    order, merges, new_of, moves, deletes, adds = parse_plan(args.order, args.delete, args.add, screens_of(workspaces))
     log(f"plan: order {order} · moves {moves} · deleted {deletes} · added {adds}")
     if not moves and not deletes and not adds:
         log("nothing to do")
@@ -400,7 +480,6 @@ def main():
             print(line)
         return
 
-    workspaces = {w["id"]: w for w in query("workspaces")}
     fresh = {int(spec.partition(":")[0]) for spec in args.add}
     taken = sorted(n for n in fresh if n in workspaces)
     if taken:
@@ -418,6 +497,7 @@ def main():
         elif n in merges:
             expected[c["address"]] = new_of[merges[n]]
 
+    teach_the_bar = not SCREENS_WITH_NUMBERS.exists() and not bar_follows_numbers()
     was_paused = autoreload_paused()
     errors_before = config_errors()
     set_autoreload_paused(True)
@@ -434,9 +514,9 @@ def main():
                 if c["workspace"]["id"] == old:
                     dispatch(f'hl.dsp.window.move({{ workspace = "{into}", follow = false, '
                              f'window = "address:{c["address"]}" }})')
-            if focused == old:
-                dispatch(f'hl.dsp.focus({{ workspace = "{into}" }})')
             log(f"desk {old}: windows moved to desk {into}")
+        if merges:
+            leave_deleted_desks(merges, existing, workspaces, focused)
 
         in_play = set(moves) | set(moves.values()) | set(deletes)
         let_go(in_play)
@@ -450,7 +530,7 @@ def main():
         log(f"parked {parked}")
 
         standing = merges.get(focused, focused)
-        teach_the_bar = bool(parked) and not bar_follows_numbers()
+        teach_the_bar = teach_the_bar and bool(parked)
         if teach_the_bar:
             if standing in parked:
                 unsettle_focus(parked[standing], names[standing], 1)
@@ -460,6 +540,7 @@ def main():
             change_id(spare, moves[old])
         if teach_the_bar and standing in parked:
             unsettle_focus(moves[standing], names[standing], 2)
+        renumber_desks_of_unplugged_screens(moves, deletes)
         reload(errors_before)
 
         alive = {w["id"] for w in query("workspaces")}

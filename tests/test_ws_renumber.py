@@ -25,6 +25,7 @@ sys.dont_write_bytecode = True
 def load(tmp):
     os.environ["WS_RENUMBER_BACKGROUNDS"] = str(tmp / "bg")
     os.environ["WS_RENUMBER_LAYOUTS"] = str(tmp / "layouts")
+    os.environ["WS_RENUMBER_SCREENS"] = str(tmp / "screens")
     os.environ["WS_RENUMBER_HOOKS"] = str(tmp / "hooks")
     loader = importlib.machinery.SourceFileLoader("ws_renumber", str(SCRIPT))
     spec = importlib.util.spec_from_loader("ws_renumber", loader)
@@ -101,6 +102,32 @@ class Plan(unittest.TestCase):
             with self.assertRaises(self.m.Failure, msg=f"{order} {dels} {adds}"):
                 self.m.parse_plan(order, dels, adds)
 
+    def test_the_desks_of_each_screen_share_out_that_screens_numbers(self):
+        screens = {**{n: "A" for n in range(1, 7)}, 11: "B", 12: "B"}
+        for order, dels, adds, moves, deletes, added in [
+                ("1,2,4,5,6,11,12", ["3:2"], [], {4: 3, 5: 4, 6: 5}, {3: 2}, {}),
+                ("1,11,2,3,4,5,6,12", [], [], {}, {}, {}),
+                ("12,2,1,3,4,5,6,11", [], [], {12: 11, 11: 12, 2: 1, 1: 2}, {}, {}),
+                ("1,2,3,4,5,6,12", ["11:12"], [], {12: 11}, {11: 11}, {}),
+                ("13,1,2,3,4,5,6,11,12", [], ["13:New"], {1: 2, 2: 3, 3: 4, 4: 5, 5: 6, 6: 7}, {}, {1: "New"})]:
+            with self.subTest(order=order, dels=dels, adds=adds):
+                self.assertEqual(self.m.parse_plan(order, dels, adds, screens)[3:], (moves, deletes, added))
+
+    def test_a_new_desk_gets_one_of_its_own_screens_ten_numbers_or_is_refused(self):
+        full = {**{n: "A" for n in range(1, 11)}, 11: "B"}
+        with self.assertRaises(self.m.Failure):
+            self.m.parse_plan("1,2,3,4,5,6,7,8,9,10,12,11", [], ["12:New"], full)
+        gap = {n: screen for n, screen in full.items() if n != 4}
+        self.assertEqual(self.m.parse_plan("1,2,3,5,6,7,8,9,10,12,11", [], ["12:New"], gap)[5], {10: "New"})
+
+    def test_screens_count_only_where_omarchy_numbers_them_apart(self):
+        two = {1: {"monitor": "A"}, 2: {"monitor": "B"}}
+        self.assertEqual(self.m.screens_of(two), {})
+        (self.tmp / "screens").mkdir()
+        (self.tmp / "screens/monitor-workspaces").touch()
+        self.assertEqual(self.m.screens_of(two), {1: "A", 2: "B"})
+        self.assertEqual(self.m.screens_of({1: {"monitor": "A"}, 2: {"monitor": "A"}}), {})
+
     def test_the_hooks_hear_of_a_new_desk_with_its_final_number(self):
         self.assertEqual(self.m.hook_args({1: 2}, {}, {1: "New", 3: ""}),
                          ["move:1:2", "add:1:New", "add:3"])
@@ -160,12 +187,23 @@ class Files(unittest.TestCase):
                          'hl.workspace_rule({ workspace = "4", layout = "scrolling" })\n')
 
 
+    def test_a_desk_that_waits_for_its_unplugged_screen_keeps_that_with_its_new_number(self):
+        (self.tmp / "screens").mkdir()
+        record = self.tmp / "screens/monitor-workspaces-merged"
+        self.m.renumber_desks_of_unplugged_screens({4: 1}, {})
+        self.assertFalse(record.exists())
+        record.write_text("4\t12\tScreen B\n5\t13\tScreen B\n6\t14\tScreen B\n")
+        self.m.renumber_desks_of_unplugged_screens({4: 1, 1: 2, 6: 5}, {5: 3})
+        self.assertEqual(record.read_text(), "1\t12\tScreen B\n5\t14\tScreen B\n")
+
+
 class StandInHyprland:
     """Desks 1 to 6 with a window on each, the config's rules for them, and Omarchy 4.5's rule that a
     screen takes a desk with windows and a number above ten back in at every reload."""
 
-    def __init__(self, own_ten, empty=(), missing=()):
+    def __init__(self, own_ten, empty=(), missing=(), shown_beside=None):
         self.own_ten = own_ten
+        self.shown_beside = shown_beside
         self.names = {n: f"desk {n}" for n in range(1, 7) if n not in missing}
         self.windows = {n: [f"0x{n}"] for n in self.names if n not in empty}
         self.configured = dict(self.names)
@@ -174,7 +212,7 @@ class StandInHyprland:
         self.reloads = 0
 
     def drop_empty(self):
-        for n in [n for n in self.names if not self.windows.get(n) and n not in self.persistent and n != self.focused]:
+        for n in [n for n in self.names if not self.windows.get(n) and n not in self.persistent and n not in (self.focused, self.shown_beside)]:
             del self.names[n]
 
     def renumber(self, old, new):
@@ -186,6 +224,7 @@ class StandInHyprland:
         self.names[new] = str(new)
         self.windows[new] = self.windows.pop(old, [])
         self.focused = new if self.focused == old else self.focused
+        self.shown_beside = new if self.shown_beside == old else self.shown_beside
         if old in self.persistent:
             self.names[old] = self.configured[old]
         return "ok"
@@ -203,9 +242,23 @@ class StandInHyprland:
     def hyprctl(self, *args):
         return 0, self.answer(*args)
 
+    def screen(self, n):
+        return "B" if self.shown_beside and 10 < n <= 20 else "A"
+
+    def show(self, n):
+        if self.screen(n) == "B":
+            self.shown_beside = n
+        else:
+            self.focused = n
+        self.drop_empty()
+        return "ok"
+
     def answer(self, what, code="", *_):
         if what == "workspaces":
-            return json.dumps([{"id": n, "name": name, "monitor": "A"} for n, name in self.names.items()])
+            return json.dumps([{"id": n, "name": name, "monitor": self.screen(n)} for n, name in self.names.items()])
+        if what == "monitors":
+            shown = {"A": self.focused, "B": self.shown_beside}
+            return json.dumps([{"name": screen, "activeWorkspace": {"id": n}} for screen, n in shown.items() if n])
         if what == "clients":
             return json.dumps([{"address": a, "workspace": {"id": n}} for n, held in self.windows.items() for a in held])
         if what == "activeworkspace":
@@ -223,6 +276,13 @@ class StandInHyprland:
                 return "warning: no such workspace"
             self.names[int(found[1])] = found[2]
             return "ok"
+        if found := re.fullmatch(r'hl.dsp.focus\(\{ workspace = "(\d+)" \}\)', code):
+            return self.show(int(found[1]))
+        if found := re.fullmatch(r'hl.dsp.window.move\(\{ workspace = "(\d+)", follow = false, window = "address:(\w+)" \}\)', code):
+            for held in self.windows.values():
+                held[:] = [address for address in held if address != found[2]]
+            self.windows[int(found[1])].append(found[2])
+            return "ok"
         if found := re.fullmatch(r'hl.workspace_rule\(\{ workspace = "(\d+)", persistent = false \}\)', code):
             self.persistent.discard(int(found[1]))
             self.drop_empty()
@@ -238,14 +298,18 @@ class Pass(unittest.TestCase):
         self.m = load(self.tmp)
         self.m.SETTLE = 0
 
-    def renumber(self, desks, order, bar_follows):
-        def hook(moves, _deletes, _adds):
-            desks.configured = {moves.get(n, n): name for n, name in desks.configured.items()}
+    def renumber(self, desks, order, bar_follows, delete=()):
+        def hook(moves, deletes, _adds):
+            desks.configured = {moves.get(n, n): name for n, name in desks.configured.items() if n not in deletes}
+
+        if desks.own_ten:
+            (self.tmp / "screens").mkdir()
+            (self.tmp / "screens/monitor-workspaces").touch()
 
         with mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
                 mock.patch.object(self.m, "bar_follows_numbers", lambda: bar_follows), \
                 mock.patch.object(self.m, "run_hooks", hook), \
-                mock.patch.object(sys, "argv", ["ws-renumber", "--order", order]):
+                mock.patch.object(sys, "argv", ["ws-renumber", "--order", order, *(f"--delete={old}" for old in delete)]):
             self.m.main()
 
     def assert_order(self, desks, order):
@@ -265,6 +329,25 @@ class Pass(unittest.TestCase):
         self.assert_order(desks, [1, 3, 4, 5, 6, 2])
         self.assertEqual(desks.reloads, 2)
 
+    def test_a_bar_that_does_not_follow_numbers_gets_no_reload_that_omarchy_would_move_the_desks_at(self):
+        desks = StandInHyprland(own_ten=True)
+        self.renumber(desks, "2,1,3,4,5,6", bar_follows=False)
+        self.assert_order(desks, [2, 1, 3, 4, 5, 6])
+        self.assertEqual(desks.reloads, 1)
+
+    def test_a_deleted_desk_that_another_screen_shows_goes_too(self):
+        desks = StandInHyprland(own_ten=False, shown_beside=11)
+        for n in (11, 12):
+            desks.names[n] = desks.configured[n] = f"desk {n}"
+            desks.windows[n] = [f"0x{n}"]
+            desks.persistent.add(n)
+        self.tmp.joinpath("screens").mkdir()
+        self.tmp.joinpath("screens/monitor-workspaces").touch()
+        self.renumber(desks, "1,2,3,4,5,6,12", bar_follows=True, delete=["11:12"])
+        self.assertEqual(desks.names, {**{n: f"desk {n}" for n in range(1, 7)}, 11: "desk 12"})
+        self.assertEqual(desks.windows[11], ["0x12", "0x11"])
+        self.assertEqual((desks.focused, desks.shown_beside), (3, 11))
+
     def test_a_desk_that_is_not_there_does_not_stop_the_others_getting_their_names(self):
         desks = StandInHyprland(own_ten=True, missing=[4])
         self.renumber(desks, "1,3,4,5,6,2", bar_follows=True)
@@ -280,6 +363,8 @@ class WhatTheBarFollows(unittest.TestCase):
             (tmp / "quickshell").chmod(0o755)
             with mock.patch.dict(os.environ, PATH=str(tmp)):
                 self.assertEqual(module.bar_follows_numbers(), follows)
+        with mock.patch.dict(os.environ, PATH=str(tmp)), mock.patch.object(Path, "read_bytes", side_effect=PermissionError):
+            self.assertFalse(module.bar_follows_numbers())
 
 
 if __name__ == "__main__":

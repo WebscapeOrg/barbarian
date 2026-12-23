@@ -29,7 +29,7 @@
 #    and the notification says to try again.
 #
 # A desk renumber may be running from the same panel close (desks changed too): it spends a few
-# seconds with the desks parked at spare ids between two config reloads, and a reload inside
+# seconds with the desks parked at spare ids, and a reload inside
 # that window breaks the pass — the same reason install.sh holds off. It is waited out first;
 # a minute is many times the pass's length.
 #
