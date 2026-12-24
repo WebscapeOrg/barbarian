@@ -67,7 +67,7 @@ What this script moves itself, because Barbarian or stock Omarchy own it:
   · the Auto wallpaper's image number per desk (workspace-backgrounds/auto-index, read by
     per-workspace-wallpaper.sh), so an Auto desk keeps its picture wherever it moves
   · stock Omarchy's per-desk tiling layout (SUPER+L), ~/.local/state/omarchy/workspace-layouts/<N>.lua
-  · stock Omarchy's record of the desks that came from a screen that is unplugged, monitor-workspaces-merged
+  · stock Omarchy's record of the desks that came from a screen that is unplugged
 
 --dry-run prints the plan and changes nothing. For tests, WS_RENUMBER_BACKGROUNDS,
 WS_RENUMBER_LAYOUTS, WS_RENUMBER_SCREENS and WS_RENUMBER_HOOKS point it at other folders, and
@@ -90,8 +90,6 @@ BACKGROUNDS = Path(os.environ.get("WS_RENUMBER_BACKGROUNDS")
 LAYOUTS = Path(os.environ.get("WS_RENUMBER_LAYOUTS")
                or HOME / ".local/state/omarchy/workspace-layouts")
 SCREENS = Path(os.environ.get("WS_RENUMBER_SCREENS") or HOME / ".local/state/omarchy")
-SCREENS_WITH_NUMBERS = SCREENS / "monitor-workspaces"
-DESKS_OF_UNPLUGGED_SCREENS = SCREENS / "monitor-workspaces-merged"
 NUMBERS_PER_SCREEN = 10
 HOOKS = Path(os.environ.get("WS_RENUMBER_HOOKS") or HOME / ".config/omarchy/hooks")
 HOOK_NAME = "workspaces-renumbered"
@@ -221,9 +219,19 @@ def change_id(old, new):
 
 # ── the plan ─────────────────────────────────────────────────────────────────
 
+def screen_record(name):
+    """Omarchy's record "workspaces" or "workspaces-merged": in the folder monitors/ since 4.6, beside it before."""
+    folder = SCREENS / "monitors"
+    return folder / name if (folder / "workspaces").exists() else SCREENS / f"monitor-{name}"
+
+
+def screens_have_numbers():
+    return screen_record("workspaces").exists()
+
+
 def screens_of(workspaces):
     """Desk number → its screen, where each screen has numbers of its own and more than one has desks."""
-    if not SCREENS_WITH_NUMBERS.exists():
+    if not screens_have_numbers():
         return {}
     screens = {n: w.get("monitor") for n, w in workspaces.items()}
     return screens if len(set(screens.values())) > 1 else {}
@@ -431,9 +439,10 @@ def renumber_layouts(moves, deletes):
 
 def renumber_desks_of_unplugged_screens(moves, deletes):
     """Omarchy sends each of these desks back to its screen by the number in the first column."""
-    if not DESKS_OF_UNPLUGGED_SCREENS.is_file():
+    record = screen_record("workspaces-merged")
+    if not record.is_file():
         return
-    before = DESKS_OF_UNPLUGGED_SCREENS.read_text()
+    before = record.read_text()
     gone = set(deletes) | (set(moves.values()) - set(moves))
     kept = []
     for line in before.splitlines(keepends=True):
@@ -443,9 +452,9 @@ def renumber_desks_of_unplugged_screens(moves, deletes):
         elif int(number) not in gone:
             kept.append(f"{moves.get(int(number), int(number))}{tab}{rest}")
     if "".join(kept) != before:
-        spare = DESKS_OF_UNPLUGGED_SCREENS.with_name(".renumber-merged")
+        spare = record.with_name(".renumber-merged")
         spare.write_text("".join(kept))
-        os.replace(spare, DESKS_OF_UNPLUGGED_SCREENS)
+        os.replace(spare, record)
 
 
 # ── the live desks ───────────────────────────────────────────────────────────
@@ -523,7 +532,7 @@ def main():
         elif n in merges:
             expected[c["address"]] = new_of[merges[n]]
 
-    teach_the_bar = not SCREENS_WITH_NUMBERS.exists() and not bar_follows_numbers()
+    teach_the_bar = not screens_have_numbers() and not bar_follows_numbers()
     was_paused = autoreload_paused()
     errors_before = config_errors()
     set_autoreload_paused(True)

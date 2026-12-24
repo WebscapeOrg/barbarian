@@ -170,6 +170,12 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.m.screens_of(two), {1: "A", 2: "B"})
         self.assertEqual(self.m.screens_of({1: {"monitor": "A"}, 2: {"monitor": "A"}}), {})
 
+    def test_omarchy_4_6_keeps_its_records_of_the_screens_in_a_folder(self):
+        (self.tmp / "screens/monitors").mkdir(parents=True)
+        self.assertEqual(self.m.screens_of({1: {"monitor": "A"}, 2: {"monitor": "B"}}), {})
+        (self.tmp / "screens/monitors/workspaces").touch()
+        self.assertEqual(self.m.screens_of({1: {"monitor": "A"}, 2: {"monitor": "B"}}), {1: "A", 2: "B"})
+
     def test_the_hooks_hear_of_a_new_desk_with_its_final_number(self):
         self.assertEqual(self.m.hook_args({1: 2}, {}, {1: "New", 3: ""}),
                          ["move:1:2", "add:1:New", "add:3"])
@@ -240,6 +246,14 @@ class Files(unittest.TestCase):
         record.write_text("7\t12\tScreen B\n")
         self.m.renumber_desks_of_unplugged_screens({6: 7}, {})
         self.assertEqual(record.read_text(), "", "desk 7 was gone, and the desk that has its number now is another")
+
+    def test_a_desk_that_waits_for_its_unplugged_screen_is_followed_in_omarchy_4_6_too(self):
+        folder = self.tmp / "screens/monitors"
+        folder.mkdir(parents=True)
+        (folder / "workspaces").touch()
+        (folder / "workspaces-merged").write_text("4\t12\tScreen B\n")
+        self.m.renumber_desks_of_unplugged_screens({4: 1}, {})
+        self.assertEqual((folder / "workspaces-merged").read_text(), "1\t12\tScreen B\n")
 
 
 class StandInHyprland:
