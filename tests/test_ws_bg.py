@@ -30,6 +30,11 @@ echo "$(basename "$0") $*" >> "$CALLS"
 """
 
 
+def draw(path):
+    """A picture of its own: pictures of different names hold different bytes, and copies of one the same."""
+    path.write_bytes(path.name.encode())
+
+
 class Backgrounds(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -39,7 +44,7 @@ class Backgrounds(unittest.TestCase):
         self.theme_bg.mkdir(parents=True)
         (self.state / "theme.name").write_text("cat\n")
         for name in ("1-a.jpg", "2-b.jpg", "3-c.jpg"):
-            (self.theme_bg / name).write_bytes(b"")
+            draw(self.theme_bg / name)
         self.own_bg = self.home / ".config/omarchy/backgrounds/cat"
         self.own_bg.mkdir(parents=True)
         self.themes = self.tmp / "themes"
@@ -47,7 +52,7 @@ class Backgrounds(unittest.TestCase):
         # As Omarchy 4.5 ships it: the generated directory mirrors the theme's own folder, and
         # the repair settles every pin on the shipped copy.
         for name in ("1-a.jpg", "2-b.jpg", "3-c.jpg"):
-            (self.themes / "cat/backgrounds" / name).write_bytes(b"")
+            draw(self.themes / "cat/backgrounds" / name)
         self.wsbg = self.home / ".config/omarchy/workspace-backgrounds"
         self.pins = self.wsbg / "cat"
         self.pins.mkdir(parents=True)
@@ -116,6 +121,26 @@ class Backgrounds(unittest.TestCase):
         self.assertEqual(painted, [real], "only the first paint, on start")
         self.assertEqual(os.readlink(self.state / "background"), str(self.pins / "ws2.jpg"))
 
+    def test_one_picture_in_two_places_switches_without_repainting(self):
+        generated, shipped = self.theme_bg / "1-a.jpg", self.themes / "cat/backgrounds/1-a.jpg"
+        self.pin(2, shipped)
+        painted = self.watch(1, 2, 1, 2)
+        self.assertNotEqual(generated.resolve(), shipped.resolve())
+        self.assertEqual(painted, [str(generated.resolve())], "desk 1 follows the theme and desk 2 is pinned to the same picture")
+        self.assertEqual(os.readlink(self.state / "background"), str(self.pins / "ws2.jpg"))
+
+    def test_another_picture_of_the_same_name_or_size_is_painted(self):
+        own = self.own_bg / "1-a.jpg"
+        for name, content in (("same size", b"1-A.jpg"), ("one byte more", b"1-a.jpg.")):
+            with self.subTest(name):
+                self.calls.write_text("")
+                own.write_bytes(content)
+                (self.pins / "ws1.jpg").unlink(missing_ok=True)
+                (self.pins / "ws2.jpg").unlink(missing_ok=True)
+                self.pin(1, self.themes / "cat/backgrounds/1-a.jpg")
+                self.pin(2, own)
+                self.assertEqual(self.watch(1, 2), [str((self.themes / "cat/backgrounds/1-a.jpg").resolve()), str(own.resolve())])
+
     def test_a_switch_to_another_picture_paints_it_by_its_real_path(self):
         self.pin(1, self.theme_bg / "1-a.jpg")
         self.pin(2, self.theme_bg / "2-b.jpg")
@@ -171,7 +196,7 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
         shipped = self.themes / "dog/backgrounds"
         shipped.mkdir(parents=True)
         for name in ("1-a.jpg", "2-b.jpg", "3-c.jpg"):
-            (shipped / name).write_bytes(b"")
+            draw(shipped / name)
         return shipped
 
     def test_a_picture_chosen_in_omarchys_switcher_stays_on_its_desk(self):
@@ -192,7 +217,7 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
         for name, pin in (("holiday.png", "ws1.png"), ("waves.mp4", "ws1.mp4"), ("wall", "ws1.image"), ("a.b c", "ws1.image")):
             with self.subTest(name):
                 picture = self.home / "Pictures" / name
-                picture.write_bytes(b"")
+                draw(picture)
                 self.live(f'choose "{picture}"', "desk 2")
                 self.assertEqual(self.pinned(), {pin: str(picture)})
         picture.unlink()
@@ -205,7 +230,7 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
 
     def test_setting_the_same_theme_again_is_not_a_choice(self):
         self.pin(1, self.own_bg / "holiday.png")
-        (self.own_bg / "holiday.png").write_bytes(b"")
+        draw(self.own_bg / "holiday.png")
         self.live(f'set_theme cat "{self.theme_bg}/2-b.jpg"', "hook", "desk 2", f'set_theme cat "{self.theme_bg}/3-c.jpg"', "desk 1")
         self.assertEqual(self.pinned(), {"ws1.jpg": str(self.own_bg / "holiday.png")})
 
@@ -225,14 +250,14 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
         shipped = self.themes / "cat/backgrounds"
         for folder in (self.theme_bg, shipped):
             for name in ("1-a.webp", "4-a.webp"):
-                (folder / name).write_bytes(b"")
+                draw(folder / name)
         self.live(f'rm "{shipped}/1-a.jpg"', f'choose "{self.theme_bg}/1-a.webp"',
                   f'rm "{shipped}/1-a.webp"', f'choose "{self.theme_bg}/4-a.webp"')
         self.assertEqual(self.pinned(), {})
 
     def test_pictures_that_differ_only_in_their_number_can_be_chosen(self):
         for folder in (self.theme_bg, self.themes / "cat/backgrounds"):
-            (folder / "2-a.jpg").write_bytes(b"")
+            draw(folder / "2-a.jpg")
         self.live(f'choose "{self.theme_bg}/2-a.jpg"')
         self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/2-a.jpg")})
 
@@ -245,7 +270,7 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
     def test_a_desk_without_a_picture_takes_a_choice_and_leaves_the_desk_before_alone(self):
         holiday, sea = self.home / "holiday.png", self.home / "sea.png"
         for picture in (holiday, sea):
-            picture.write_bytes(b"")
+            draw(picture)
         self.pin(1, holiday)
         (self.pins / "hidden-images").write_text("1-a.jpg\n2-b.jpg\n3-c.jpg\n")
         self.live("desk 2", f'choose "{sea}"')
@@ -282,13 +307,13 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
 
     def test_a_picture_without_a_lasting_copy_leaves_the_pin_alone(self):
         self.pin(1, self.themes / "cat/backgrounds/2-b.jpg")
-        (self.theme_bg / "drawn.png").write_bytes(b"")
+        draw(self.theme_bg / "drawn.png")
         self.live(f'choose "{self.theme_bg}/drawn.png"', "desk 2")
         self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/2-b.jpg")})
 
     def test_a_hidden_picture_and_one_with_the_name_of_daves_own_are_kept_as_chosen(self):
         (self.pins / "hidden-images").write_text("3-c.jpg\n")
-        (self.own_bg / "3-c.png").write_bytes(b"")
+        draw(self.own_bg / "3-c.png")
         self.live(f'choose "{self.theme_bg}/3-c.jpg"', "desk 2")
         self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/3-c.jpg")})
 
@@ -303,7 +328,7 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
 
     def test_a_choice_moves_with_its_desk(self):
         self.pin(2, self.own_bg / "holiday.png")
-        (self.own_bg / "holiday.png").write_bytes(b"")
+        draw(self.own_bg / "holiday.png")
         self.live(f'choose "{self.theme_bg}/3-c.jpg"', f'pins="{self.pins}"', 'wait_for [ -L "$pins/ws1.jpg" ]',
                   'mv "$pins/ws2.jpg" "$pins/spare"; mv "$pins/ws1.jpg" "$pins/ws2.jpg"; mv "$pins/spare" "$pins/ws1.jpg"',
                   """hyprctl() { echo '{"id": 2}'; }; export -f hyprctl""", "hook", "desk 1", "desk 2")
@@ -320,7 +345,7 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
         own_theme = self.home / ".config/omarchy/themes/cat/backgrounds"
         own_theme.mkdir(parents=True)
         for folder in (own_theme, self.theme_bg):
-            (folder / "9-own.png").write_bytes(b"")
+            draw(folder / "9-own.png")
         self.live(f'choose "{self.theme_bg}/9-own.png"', "desk 2")
         self.run_script(PICK, 3, self.theme_bg / "9-own.png")
         self.run_script(self.wsbg / ENGINE.name, "apply", 3)
@@ -361,7 +386,7 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
 
     def test_an_image_outside_the_theme_is_refused(self):
         stray = self.tmp / "stray.jpg"
-        stray.write_bytes(b"")
+        draw(stray)
         result = subprocess.run([str(REMOVE), str(stray)], capture_output=True, text=True,
                                 env=self.env())
         self.assertNotEqual(result.returncode, 0)
@@ -392,7 +417,7 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
         self.assertIsNone(self.auto_image(1))
 
     def test_dave_s_own_image_is_not_hidden_by_a_theme_image_of_the_same_name(self):
-        (self.own_bg / "1-a.jpg").write_bytes(b"")
+        draw(self.own_bg / "1-a.jpg")
         self.run_script(REMOVE, self.theme_bg / "1-a.jpg")
         # The list is Dave's own first, then the theme's: own/1-a, 1-a, 2-b, 3-c.
         self.assertEqual(self.auto_image(1), "1-a.jpg")
@@ -414,7 +439,7 @@ class Omarchy45Repair(unittest.TestCase):
         self.theme_bg.mkdir(parents=True)
         (self.state / "theme.name").write_text("cat\n")
         for name in ("1-a.jpg", "2-b.jpg", "3-c.jpg"):
-            (self.theme_bg / name).write_bytes(b"")
+            draw(self.theme_bg / name)
         self.themes = self.tmp / "themes"
         self.shipped = self.themes / "cat/backgrounds"
         self.shipped.mkdir(parents=True)
@@ -453,12 +478,12 @@ class Omarchy45Repair(unittest.TestCase):
         return os.readlink(background).rsplit("/", 1)[-1] if background.is_symlink() else None
 
     def test_webp_images_are_part_of_the_theme_s_list(self):
-        (self.theme_bg / "4-d.webp").write_bytes(b"")
+        draw(self.theme_bg / "4-d.webp")
         self.run_engine(4)
         self.assertEqual(self.paint(), "4-d.webp")
 
     def test_a_dangling_pin_is_repointed_to_the_renamed_image(self):
-        (self.shipped / "2-b.webp").write_bytes(b"")
+        draw(self.shipped / "2-b.webp")
         (self.theme_bg / "2-b.jpg").unlink()
         (self.pins / "ws2.jpg").symlink_to(self.theme_bg / "2-b.jpg")
         self.run_engine(2)
@@ -467,7 +492,7 @@ class Omarchy45Repair(unittest.TestCase):
         self.assertEqual(self.paint(), "ws2.webp")
 
     def test_a_live_pin_through_the_generated_dir_is_made_stable(self):
-        (self.shipped / "1-a.webp").write_bytes(b"")
+        draw(self.shipped / "1-a.webp")
         (self.pins / "ws1.jpg").symlink_to(self.theme_bg / "1-a.jpg")
         self.run_engine(1)
         self.assertEqual(sorted(p.name for p in self.pins.glob("ws*")), ["ws1.webp"])
@@ -483,8 +508,8 @@ class Omarchy45Repair(unittest.TestCase):
         self.assertEqual(self.paint(), "2-b.jpg")  # Auto: desk 5 wraps onto the theme's list
 
     def test_dave_s_own_copy_beats_shipped_and_generated_for_a_repair(self):
-        (self.own_bg / "3-c.png").write_bytes(b"")
-        (self.shipped / "3-c.webp").write_bytes(b"")
+        draw(self.own_bg / "3-c.png")
+        draw(self.shipped / "3-c.webp")
         (self.theme_bg / "3-c.jpg").unlink()
         (self.pins / "ws3.jpg").symlink_to(self.theme_bg / "3-c.jpg")
         self.run_engine(3)
@@ -494,21 +519,21 @@ class Omarchy45Repair(unittest.TestCase):
         """Omarchy 4.5 renumbered some themes' images (0-winding-road became 1-winding-road);
         a pin to the old number follows the picture to its new number, as Omarchy's own
         migration does for its selection."""
-        (self.shipped / "3-swirl-buck.webp").write_bytes(b"")
+        draw(self.shipped / "3-swirl-buck.webp")
         (self.pins / "ws2.jpg").symlink_to(self.theme_bg / "2-swirl-buck.jpg")
         self.run_engine(2)
         self.assertEqual(os.readlink(self.pins / "ws2.webp"), str(self.shipped / "3-swirl-buck.webp"))
         self.assertFalse((self.wsbg / "repair-log").exists())
 
     def test_a_pin_found_only_in_the_generated_dir_is_not_pinned_into_it(self):
-        (self.theme_bg / "4-d.webp").write_bytes(b"")   # generated holds it; shipped and user do not
+        draw(self.theme_bg / "4-d.webp")   # generated holds it; shipped and user do not
         (self.pins / "ws4.jpg").symlink_to(self.theme_bg / "4-d.webp")
         self.run_engine(4)
         self.assertEqual(list(self.pins.glob("ws4*")), [])
         self.assertIn("ws4.jpg", (self.wsbg / "repair-log").read_text())
 
     def test_repair_is_idempotent_across_runs(self):
-        (self.shipped / "2-b.webp").write_bytes(b"")
+        draw(self.shipped / "2-b.webp")
         (self.theme_bg / "2-b.jpg").unlink()
         (self.pins / "ws2.jpg").symlink_to(self.theme_bg / "2-b.jpg")
         self.run_engine(2)
@@ -519,21 +544,21 @@ class Omarchy45Repair(unittest.TestCase):
         self.assertFalse(log.exists() and "ws2.jpg" in log.read_text())
 
     def test_a_hidden_images_file_without_a_trailing_newline_survives_the_repair(self):
-        (self.shipped / "2-b.webp").write_bytes(b"")
+        draw(self.shipped / "2-b.webp")
         (self.theme_bg / "2-b.jpg").unlink()
         (self.pins / "hidden-images").write_text("2-b.jpg")   # no trailing newline
         self.run_engine(1)
         self.assertEqual((self.pins / "hidden-images").read_text().splitlines(), ["2-b.webp"])
 
     def test_a_universal_blanket_is_repaired_against_the_current_theme(self):
-        (self.shipped / "1-a.webp").write_bytes(b"")
+        draw(self.shipped / "1-a.webp")
         (self.wsbg / "all.jpg").symlink_to(self.theme_bg / "1-a.jpg")
         self.run_engine(2)
         self.assertEqual(os.readlink(self.wsbg / "all.webp"), str(self.shipped / "1-a.webp"))
         self.assertEqual(self.paint(), "all.webp")   # no desk pin: the blanket covers desk 2
 
     def test_a_hidden_image_follows_its_rename(self):
-        (self.shipped / "2-b.webp").write_bytes(b"")
+        draw(self.shipped / "2-b.webp")
         (self.theme_bg / "2-b.jpg").unlink()
         (self.pins / "hidden-images").write_text("2-b.jpg\n")
         self.run_engine(1)
@@ -546,7 +571,7 @@ class Omarchy45Repair(unittest.TestCase):
         self.assertEqual(self.paint(), "3-c.jpg")
 
     def test_ws_bg_pick_never_pins_through_the_generated_directory(self):
-        (self.shipped / "3-c.jpg").write_bytes(b"")
+        draw(self.shipped / "3-c.jpg")
         result = subprocess.run([str(ROOT / "plugin/bin/ws-bg-pick"), "3",
                                  str(self.theme_bg / "3-c.jpg")],
                                 capture_output=True, text=True,

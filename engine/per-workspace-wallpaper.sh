@@ -228,6 +228,10 @@ auto_image() {
 # is the bordered era, including the AARGGBB-vs-RRGGBBAA rotation trap and the Quattro
 # `hyprctl eval` form, if a per-workspace border is ever wanted back.
 
+same_picture() { # <resolved path> <resolved path>
+  [ "$1" = "$2" ] || cmp -s -- "$1" "$2"
+}
+
 apply() {
   local ws="$1" force="${2:-}" want shown
   # ⚠️ THE v2 EVENT IS `ID,NAME` AND ONLY THE ID IS WANTED. Passed through whole, the id lands in an
@@ -257,7 +261,7 @@ apply() {
   # would stay on whatever the theme change left behind and never come back.
   shown="$(readlink -f "$want" 2>/dev/null)"
   [ -n "$shown" ] || shown="$want"
-  if [ -z "$force" ] && [ "$shown" = "$(readlink -f "$STATE/background" 2>/dev/null)" ]; then
+  if [ -z "$force" ] && same_picture "$shown" "$(readlink -f "$STATE/background" 2>/dev/null)"; then
     [ "$(readlink "$STATE/background" 2>/dev/null)" = "$want" ] || ln -nsf "$want" "$STATE/background" 2>/dev/null
     remember_painted "$ws" "$want"
     return 0
