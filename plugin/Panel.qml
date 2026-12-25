@@ -356,7 +356,7 @@ Panel {
       "omarchy.weather": "",
       "omarchy.workspaces": ""
     }
-    return icons[wid] || ""
+    return icons[wid] || icons["omarchy." + String(wid).split(".").pop()] || ""
   }
 
   // Up to two letters standing in for a missing glyph: the initials of a two-word
