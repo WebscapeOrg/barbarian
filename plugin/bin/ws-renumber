@@ -712,6 +712,8 @@ def rearrange(result):
         if failed:
             files = ", ".join(f"{path.parent.name}/{path.name}" for path in failed)
             result["message"] = f"Barbarian could not update {files}."
+        filled = {merges[client["workspace"]["id"]] for client in windows if client["workspace"]["id"] in merges}
+        result.update(dict.fromkeys([*moves, *merges, *filled]))
         for client in windows:
             old = client["workspace"]["id"]
             if old in merges:
@@ -720,7 +722,8 @@ def rearrange(result):
         if merges:
             leave_deleted_desks(merges, existing, workspaces, focused)
         move_desks(moves, merges, names, focused, errors_before)
-        result.update(moves | dict.fromkeys(merges))
+        result.update({old: new for old, new in moves.items()
+                       if old not in filled and SNAPSHOTS / f"ws{new}.json" not in failed})
         monitor = screen_of_new_desks(order, fresh, screens_of(workspaces))
         make_desks(adds, monitor or next((workspaces[n].get("monitor") for n in existing if n in workspaces), None))
         engine = BACKGROUNDS / "per-workspace-wallpaper.sh"

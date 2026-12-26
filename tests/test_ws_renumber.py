@@ -566,6 +566,32 @@ class Pass(unittest.TestCase):
         self.assertTrue(any("Original 2" in p.read_text() for p in folder.glob("displaced-*.json")))
         self.assertIsNone(self.m.report_order.call_args.args[0][2])
 
+    def test_a_desk_that_takes_a_deleted_desks_windows_no_longer_waits_for_a_restore(self):
+        self.recordings()
+        self.renumber(StandInHyprland(False), "1,3,4,5,6", True, delete=["2:3"])
+        result = self.m.report_order.call_args.args[0]
+        self.assertEqual(result, {2: None, 3: None, 4: 3, 5: 4, 6: 5})
+
+    def test_a_desk_keeps_its_pending_restore_when_the_deleted_desk_was_empty(self):
+        self.renumber(StandInHyprland(False, empty=[2]), "1,3,4,5,6", True, delete=["2:3"])
+        self.assertEqual(self.m.report_order.call_args.args[0][3], 2)
+
+    def test_a_desk_whose_recording_could_not_move_no_longer_waits_for_a_restore(self):
+        self.recordings()
+        with mock.patch.object(os, "fsync", side_effect=[OSError("disk full"), None]), \
+             self.assertRaisesRegex(self.m.Failure, "ws1.json"):
+            self.renumber(StandInHyprland(False), "2,1,3,4,5,6", True)
+        result = self.m.report_order.call_args.args[0]
+        self.assertEqual((result[1], result[2]), (2, None))
+
+    def test_desks_that_did_not_move_after_their_recordings_no_longer_wait_for_a_restore(self):
+        self.recordings()
+        with mock.patch.object(self.m, "change_id", side_effect=self.m.Failure("move refused")), \
+             self.assertRaisesRegex(self.m.Failure, "move refused"):
+            self.renumber(StandInHyprland(False), "2,1,3,4,5,6", True)
+        result = self.m.report_order.call_args.args[0]
+        self.assertEqual(result, {1: None, 2: None, "message": "move refused"})
+
     def test_hook_owns_rewritten_launches_and_archives_deleted_recordings_once(self):
         folder = self.recordings()
         self.m.HOOKS.mkdir()
