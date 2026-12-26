@@ -227,7 +227,7 @@ class PanelActions(unittest.TestCase):
                 wanted.remove(function)
                 script += f"function {function}({','.join(params)}) {{ {body} }}\n"
         if handler:
-            start = source.index("{", source.index(handler))
+            start = source.index("{", source.rindex(handler) if handler.startswith("readonly") else source.index(handler))
             script += "function handle() " + source[start:balanced(blank_strings_and_comments(source), start)+1]
         result = subprocess.run([NODE], input=script + "\n" + scenario, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -389,6 +389,14 @@ class PanelActions(unittest.TestCase):
           assert.deepEqual(bgThemeList, [path])
           assert.equal(rows[0].bgPin, path)
         """)
+
+
+    def test_picker_omits_a_configured_prefix_in_another_case(self):
+        self.exercise("Reptile.qml", "", """
+          let draft = {}, model = {apps: [{launch: 'first', match: 'Editor'}]}
+          let apps = [{launch:'second', match:'editor'}, {launch:'third', match:'other', label:'Other'}]
+          assert.deepEqual(handle(), [{value:'third',label:'Other'}])
+        """, "readonly property var appOptions: {")
 
 
 if __name__ == "__main__":

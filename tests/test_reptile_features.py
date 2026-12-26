@@ -301,6 +301,7 @@ class FeatureTest(unittest.TestCase):
         fixture = '''
 hl = {
  get_active_window=function() return ACTIVE end,
+ exec_cmd=function() print("launch") end,
  get_windows=function() return {ACTIVE} end,
  get_cursor_pos=function() return {x=3,y=4} end,
  dispatch=function(command) print(command) end,
@@ -331,6 +332,20 @@ hl = {
     def test_app_shortcut_still_hides_when_its_super_w_choice_is_off(self):
         app = {**self.app, "hide_on_close": False}
         self.assertEqual(self.run_close_lua([app], 'test-app-main', toggle='test'), ['special:quick-test', 'cursor'])
+
+    def test_mixed_case_literal_prefixes_summon_hide_and_protect_the_same_window(self):
+        app = {**self.app, "match": "Edit.Or", "hide_on_close": True}
+        narrow = {**app, "name": "special", "match": "EDIT.or-special", "hide_on_close": False}
+        self.assertEqual(self.run_close_lua([app], "edit.or-main", "test"), ["special:quick-test", "cursor"])
+        self.assertEqual(self.run_close_lua([app], "edit.OR-main"), ["special:quick-test", "cursor"])
+        self.assertEqual(self.run_close_lua([app, narrow], "edit.or-special-page"), ["close"])
+        self.assertEqual(self.run_close_lua([app], "editXor-main"), ["close"])
+
+    def test_duplicate_prefix_and_guest_exemption_ignore_capitalization(self):
+        other = {**self.app, "match": "TEST-App", "name": "other", "key": "SUPER + J"}
+        self.assertIn("already claims", quick.validate(other, quick.read_list()))
+        with mock.patch.object(layout, "QUICK_APPS_FILE", self.apps):
+            self.assertTrue(layout.never_close("TEST-App-Page"))
 
     def test_reload_failure_is_not_reported_as_success(self):
         failed = subprocess.CompletedProcess([], 1, "", "offline")

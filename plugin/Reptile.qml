@@ -1005,7 +1005,7 @@ Panel {
       var options = apps.filter(function (app) {
         if (app.launch === draft.launch) return true
         for (var i = 0; i < configured.length; i++) {
-          if (configured[i].launch === app.launch || configured[i].match === app.match) return false
+          if (configured[i].launch === app.launch || String(configured[i].match).toLowerCase() === String(app.match).toLowerCase()) return false
         }
         return true
       }).map(function (app) {

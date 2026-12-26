@@ -219,6 +219,9 @@ no arguments can be offered for restart. Older offers pass through the same
 check on read and are cleaned on the next save. A title fingerprint keeps
 similarly named terminals distinct. Saving placeholders retains their choices.
 
+Quick apps compare window class prefixes literally and ignore case.
+The longest matching prefix decides how SUPER+W handles the window.
+
 ## What's inside
 
 - **`plugin/`** — the Quickshell bar widget (`atlas.arrange`) and, as the same plugin's

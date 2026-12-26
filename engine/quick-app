@@ -194,7 +194,7 @@ def validate(app, data, replacing=None):
             return f"There is already an app called {name}."
         if parse_key(other.get("key", "")) == (mask, key):
             return f"{key_label(app['key'])} is already {other.get('label', other.get('name'))}'s key."
-        if other.get("match") == app.get("match"):
+        if other.get("match", "").lower() == app["match"].lower():
             return f"{other.get('label')} already claims windows starting {app['match']}."
     return ""
 
@@ -285,9 +285,13 @@ local function keeping_cursor(fn)
   end
 end
 
+local function matches(window, app)
+  return window.class and window.class:sub(1, #app.match):lower() == app.match:lower()
+end
+
 local function find(app)
   for _, w in ipairs(hl.get_windows() or {}) do
-    if w.class and w.class:sub(1, #app.match) == app.match then return w end
+    if matches(w, app) then return w end
   end
 end
 
@@ -400,7 +404,7 @@ local act = hl.get_active_window()
 local matched = nil
 if act and act.class then
   for _, a in ipairs(apps) do
-    if act.class:sub(1, #a.match) == a.match and (not matched or #a.match > #matched.match) then
+    if matches(act, a) and (not matched or #a.match > #matched.match) then
       matched = a
     end
   end
