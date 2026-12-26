@@ -413,6 +413,20 @@ class PanelActions(unittest.TestCase):
           assert.equal(deskError, '')
         """, "onOpenedChanged:")
 
+    def test_five_list_columns_are_as_wide_as_three(self):
+        self.exercise("Panel.qml", "panelWidth", """
+          let split = false, iconsOnly = false, bgPicking = -1
+          let column = count => Math.round((panelWidth() - 28 - 29 * (count - 1)) / count)
+          let three = column(3)
+          split = true
+          assert.equal(column(5), three)
+          bgPicking = 2
+          assert.equal(column(3), three)
+          bgPicking = -1
+          iconsOnly = true
+          assert.equal(column(3), three)
+        """)
+
     def test_panel_shows_the_job_message_with_the_confirmed_mapping(self):
         self.exercise("Panel.qml", "renumbered", """
           let root = {}, result, reptilePanel = {remapDesks(mapping) { result = mapping }}

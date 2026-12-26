@@ -1452,6 +1452,10 @@ Panel {
     }
   }
 
+  function panelWidth() {
+    return split && !iconsOnly && bgPicking < 0 ? 1300 : 780
+  }
+
   function acceptAndClose() { close() }
   function cancelAndClose() { cancelled = true; close() }
 
@@ -2598,7 +2602,7 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(780))
+    contentWidth: panel.fittedContentWidth(Style.space(root.panelWidth()))
     contentHeight: panel.fittedContentHeight(content.implicitHeight)
 
     PanelKeyCatcher {
