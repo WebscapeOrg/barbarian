@@ -298,11 +298,13 @@ panel change is held back in the same run. Each file is written beside the old o
 renamed into place, so a file it cannot write keeps its old copy; it is listed at the end
 and the run exits 1.
 
-What is held back waits in a `barbarian-install-pending` user unit for up to a week, so an
-evening commit goes in at the morning unlock: it checks every ten seconds for the first hour,
-then every thirty. When the screen clears it runs the installer as committed now, not the copy
-it started with, and it does nothing while `install.sh` has uncommitted changes; that edit's
-own commit installs it.
+Automatic updates unpack the installer, its helpers, the engines and the
+plugin from one commit. A deferred update uses the
+`barbarian-install-pending` user unit for up to a week. It checks every ten
+seconds for an hour, then every thirty seconds. At unlock it takes the latest
+commit, even if the checkout contains edits. An update that cannot schedule
+a waiter reports that failure after any shell recovery. Run the installer
+again once the screen is free if that happens.
 
 ## Verify drag behavior
 

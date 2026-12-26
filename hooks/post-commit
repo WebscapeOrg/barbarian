@@ -14,11 +14,35 @@
 # code again. ships.local defines SHIP_HOST (the owning machine's hostname), MACHINE_GIT (the
 # machine repo's .git) and SHIPS (the ship hostnames). Without the file, or anywhere else, this
 # half is a no-op.
-HERE="$(git rev-parse --show-toplevel 2>/dev/null)"
-git diff-tree --no-commit-id --name-only -r -m HEAD 2>/dev/null \
+install_commit() (
+  set -e
+  repository="$1"
+  revision="$2"
+  shift 2
+  snapshot="$(mktemp -d "${TMPDIR:-/tmp}/barbarian-update-XXXXXX")"
+  trap 'rm -rf -- "${snapshot:?}"' EXIT
+  git -C "$repository" archive --output="$snapshot/source.tar" "$revision" install.sh engine plugin hooks
+  tar -xf "$snapshot/source.tar" -C "$snapshot"
+  "$BASH" -n "$snapshot/install.sh"
+  BARBARIAN_SOURCE="$repository" BARBARIAN_REVISION="$revision" "$snapshot/install.sh" "$@"
+)
+
+if [ "${1:-}" = --committed ]; then
+  HERE="${2:?Missing repository}"
+  shift 2
+  revision="$(git -C "$HERE" rev-parse --verify HEAD)" || exit 1
+  install_commit "$HERE" "$revision" "$@"
+  exit "$?"
+fi
+
+HERE="$(git rev-parse --show-toplevel)" || exit 1
+revision="$(git rev-parse --verify HEAD)" || exit 1
+git diff-tree --root --no-commit-id --name-only -r -m "$revision" \
   | grep -q -E '^(plugin/|engine/|hooks/|install\.sh$)' || exit 0
 
-[ -n "$HERE" ] && [ -x "$HERE/install.sh" ] && "$HERE/install.sh"
+install_commit "$HERE" "$revision"
+status=$?
+[ "$status" = 0 ] || exit "$status"
 
 [ -r "$HERE/hooks/ships.local" ] && . "$HERE/hooks/ships.local"
 [ -n "${SHIP_HOST:-}" ] && [ "$(hostname)" = "$SHIP_HOST" ] || exit 0

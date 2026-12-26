@@ -52,6 +52,10 @@ LAYOUT_DST="$HOME/.config/omarchy/workspace-layout"
 OLD_PLUGIN_DIR="$HOME/.config/omarchy/plugins/tinkerbell.reptile"
 OLD_ARRANGE_DIR="$HOME/.config/omarchy/plugins/tinkerbell.arrange"
 WAIT_UNIT="barbarian-install-pending"
+UPDATE_RUNNER="$HOME/.local/state/omarchy/barbarian-update"
+SOURCE="${BARBARIAN_SOURCE:-}"
+REVISION="${BARBARIAN_REVISION:-}"
+unset BARBARIAN_SOURCE BARBARIAN_REVISION
 # A plugin file written while the screen is locked cannot be compiled then: restarting Quickshell
 # would unlock the machine. This file says a restart is owed, and the next free run does it.
 RESTART_STAMP="$HOME/.local/state/omarchy/barbarian-restart-owed"
@@ -226,6 +230,7 @@ busy() { session_locked || panel_open || renumbering; }
 #    or has changes not yet committed, may be half edited and could stop the shell and break
 #    before the restart. Then nothing is installed, and the edit's own commit installs it.
 installer_committed() {
+  [ -n "$SOURCE" ] && return 0
   "$BASH" -n "$HERE/install.sh" 2>/dev/null || return 1
   git -C "$HERE" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0   # a worktree too
   git -C "$HERE" diff --quiet HEAD -- install.sh 2>/dev/null
@@ -241,7 +246,14 @@ read_session() { # the display and Hyprland the session has now, not the ones th
 }
 start_afresh() { # [--when-unlocked]
   read_session
-  exec env BARBARIAN_WAITER=1 BARBARIAN_UNLOCK_WAITED="$waited" "$BASH" "$HERE/install.sh" "$@"
+  export BARBARIAN_WAITER=1 BARBARIAN_UNLOCK_WAITED="$waited"
+  if [ -n "$SOURCE" ]; then
+    if [ "$(git -C "$SOURCE" rev-parse --verify HEAD)" != "$REVISION" ]; then
+      exec "$UPDATE_RUNNER" --committed "$SOURCE" "$@"
+    fi
+    export BARBARIAN_SOURCE="$SOURCE" BARBARIAN_REVISION="$REVISION"
+  fi
+  exec "$BASH" "$HERE/install.sh" "$@"
 }
 if [ "${1:-}" = "--when-unlocked" ]; then
   waited="$WAITED_BEFORE"
@@ -285,6 +297,7 @@ wait_again() {
     echo "barbarian: install.sh is being edited (it does not parse, or has changes not yet committed) — nothing more installed; its commit installs it" >&2
     return
   fi
+  export BARBARIAN_SOURCE="$SOURCE" BARBARIAN_REVISION="$REVISION"
   exec env BARBARIAN_WAIT_AGAIN=1 BARBARIAN_UNLOCK_WAITED="$WAITED_BEFORE" "$BASH" "$HERE/install.sh" --when-unlocked
 }
 trap 'if [ "$WAIT_AGAIN" = 1 ]; then wait_again; fi' EXIT
@@ -298,16 +311,47 @@ trap 'ended_by_a_signal 129' HUP
 trap 'ended_by_a_signal 130' INT
 trap 'ended_by_a_signal 143' TERM
 
-arm_waiter() { # held | failed
+schedule_waiter() {
   if [ "$IS_WAITER" = 1 ]; then
     [ "${1:-failed}" = held ] && WAIT_AGAIN=1
     return 0
   fi
-  command -v systemd-run >/dev/null 2>&1 || return 0
-  systemctl --user is-active --quiet "$WAIT_UNIT" 2>/dev/null && return 0   # one waiter is enough
+  systemctl --user is-active --quiet "$WAIT_UNIT" 2>/dev/null && return 0
+  command -v systemd-run >/dev/null 2>&1 || return 1
+  local runner=("$HERE/install.sh") temporary repository="$SOURCE"
+  if [ -z "$repository" ] && [ -e "$HERE/.git" ]; then repository="$HERE"; fi
+  if [ -n "$repository" ]; then
+    mkdir -p "$(dirname "$UPDATE_RUNNER")" || return 1
+    temporary="$(mktemp "$UPDATE_RUNNER.XXXXXX")" || return 1
+    if [ -n "$SOURCE" ]; then
+      cp -- "$HERE/hooks/post-commit" "$temporary" || return 1
+    else
+      git -C "$repository" show HEAD:hooks/post-commit > "$temporary" || return 1
+    fi
+    chmod 755 "$temporary" && mv -fT "$temporary" "$UPDATE_RUNNER" || return 1
+    runner=("$UPDATE_RUNNER" --committed "$repository")
+  fi
   systemd-run --user --collect --quiet --unit="$WAIT_UNIT" \
     --description="Barbarian installs itself when the screen unlocks" \
-    "$HERE/install.sh" --when-unlocked >/dev/null 2>&1
+    "${runner[@]}" --when-unlocked >/dev/null 2>&1 ||
+    systemctl --user is-active --quiet "$WAIT_UNIT" 2>/dev/null
+}
+
+WAITER_FAILED=0
+arm_waiter() {
+  if schedule_waiter "$1"; then
+    WAITER_FAILED=0
+    return 0
+  fi
+  WAITER_FAILED=1
+  return 1
+}
+
+check_waiter() {
+  if [ "$WAITER_FAILED" = 1 ]; then
+    echo "barbarian: the update was not scheduled. Run the installer again when the screen is free." >&2
+    exit 1
+  fi
 }
 
 # Nothing running is nothing to restart: the next shell to start reads the new files anyway. Except
@@ -514,6 +558,7 @@ if [ "$plugin_write_pending" = 1 ] && ! busy; then
       arm_waiter failed
     fi
     echo "barbarian: could not prove the shell was stopped (one is still running) — held back; the next run tries again"
+    check_waiter
     exit 0
   fi
 fi
@@ -792,6 +837,7 @@ if [ "$DEFERRED" -gt 0 ]; then
   fi
   arm_waiter held
   [ "$SHELL_STOPPED" = 1 ] && echo "barbarian: the files that went in did so $SHELL_NOTE"
+  check_waiter
   echo "barbarian: $DEFERRED file(s) held back — the screen is locked or the panel is open; they go in the moment it clears"
 elif [ "$SHELL_STOPPED" = 1 ]; then
   echo "barbarian: $INSTALLED to $PLUGIN_DIR and $ENGINE_DST, $SHELL_NOTE"
@@ -808,6 +854,7 @@ elif [ "$RESTART_OWED" = 1 ]; then
     [ -f "$RESTART_STAMP" ] || : > "$RESTART_STAMP"
     if [ "$was_busy" = 1 ]; then
       arm_waiter held
+      check_waiter
       echo "barbarian: $INSTALLED to $PLUGIN_DIR and $ENGINE_DST; the shell restarts when the screen is free"
     else
       arm_waiter failed
@@ -821,9 +868,11 @@ fi
 # post-commit hook (not tracked by git): a commit touching the plugin, an engine, a hook or this
 # file installs itself, and on the machine that owns the mirror ships it also triggers the ship
 # sync, same as the machine repo's own hook.
-if [ -d "$HERE/.git" ]; then
-  install -Dm755 "$HERE/hooks/post-commit" "$HERE/.git/hooks/post-commit"
+hook_root="${SOURCE:-$HERE}"
+if [ -d "$hook_root/.git" ]; then
+  install -Dm755 "$HERE/hooks/post-commit" "$hook_root/.git/hooks/post-commit" || exit 1
 fi
+check_waiter
 
 if [ -n "$WRITE_FAILED" ]; then
   printf 'barbarian: could not write these files, so they were left as they were:\n%sFix the reported path and run the installer again.\n' "$WRITE_FAILED" >&2

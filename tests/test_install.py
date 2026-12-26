@@ -135,7 +135,7 @@ class Install(unittest.TestCase):
     def repo_copy(self):
         repo = self.tmp / "repo"
         if not repo.exists():
-            for part in ("engine", "plugin"):
+            for part in ("engine", "plugin", "hooks"):
                 shutil.copytree(ROOT / part, repo / part, ignore=shutil.ignore_patterns("__pycache__"))
             shutil.copy2(SCRIPT, repo / "install.sh")
         return repo / "install.sh"
@@ -1027,11 +1027,60 @@ class Install(unittest.TestCase):
 
     def commit_the_copy(self):
         repo = self.repo_copy().parent
-        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        git = ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t"]
         for command in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
             subprocess.run(git + command, check=True, capture_output=True,
                            env={**os.environ, "HOME": str(self.home)})
         return git
+
+    def test_post_commit_and_unlock_use_complete_commits_with_a_dirty_checkout(self):
+        git = self.commit_the_copy()
+        repo = self.repo_copy().parent
+        panel = repo / "plugin/Panel.qml"
+        panel.write_text("first panel")
+        subprocess.run(git + ["commit", "-qam", "First"], check=True)
+        panel.write_text("unfinished panel")
+        (repo / "install.sh").chmod(0o644)
+        hook = repo / "hooks/post-commit"
+        result = subprocess.run([str(hook)], cwd=repo, env=self.waiter_env(), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        installed = self.home / PLUGIN / "Panel.qml"
+        self.assertTrue(installed.exists(), result.stderr)
+        self.assertEqual(installed.read_text(), "first panel")
+        self.shell_alive.touch()
+        self.locked(True)
+        panel.write_text("second panel")
+        subprocess.run(git + ["commit", "-qm", "Second", "--", "plugin/Panel.qml"], check=True)
+        result = subprocess.run([str(hook)], cwd=repo, env=self.waiter_env(), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(installed.read_text(), "first panel")
+        self.assertTrue(self.called("systemd-run"))
+        runner = self.home / ".local/state/omarchy/barbarian-update"
+        self.assertIn(str(runner), self.called("systemd-run")[-1])
+        panel.write_text("latest panel")
+        subprocess.run(git + ["commit", "-qm", "Latest", "--", "plugin/Panel.qml"], check=True)
+        panel.write_text("another draft")
+        (repo / "engine/ws-layout").write_text("unfinished engine")
+        self.locked(False)
+        result = subprocess.run([str(runner), "--committed", str(repo), "--when-unlocked"],
+                                env=self.waiter_env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(installed.read_text(), "latest panel")
+        self.assertEqual((self.home / LAYOUT_ENGINES / "ws-layout").read_bytes(),
+                         (ROOT / "engine/ws-layout").read_bytes())
+
+    def test_waiter_failure_is_reported_unless_a_racing_unit_is_active(self):
+        self.locked(True)
+        self.stub("systemd-run", "exit 1")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not scheduled", result.stderr)
+        self.assertNotIn("the moment it clears", result.stdout)
+        self.stub("systemctl", 'case "$*" in *is-active*) test -e "$HOME/active" ;; esac')
+        self.stub("systemd-run", 'touch "$HOME/active"; exit 1')
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.home / "active").exists())
 
     def test_the_waiter_does_not_run_an_installer_with_uncommitted_changes(self):
         """It parses, but a change not yet committed may be one edit of several."""
