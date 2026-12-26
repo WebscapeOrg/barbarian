@@ -263,6 +263,39 @@ class PanelActions(unittest.TestCase):
         """)
 
 
+    def test_drag_alone_applies_once_on_close_and_a_round_trip_preserves_dirty(self):
+        self.exercise("Panel.qml", "beginGesture endGesture change stagedKey moveItem moveDesk", """
+          let opened = false, cancelled = false, canEditDesks = true, iconsOnly = false
+          let iconDrag = {reset() {}}, deskDrag = iconDrag, keyCatcher = {Accessible: {announce() {}}}
+          let Accessible = {}, confirmOpen, confirmAction, undoNote, wsEditing, cursor, curLane
+          let rows = ['First','Second'], gestureState = null, changeDepth = 0, dirty = false
+          let lmW = {count: 2, get: i => ({name: rows[i], label: rows[i]}),
+                     move: (from, to) => rows.splice(to, 0, rows.splice(from, 1)[0])}
+          let modelFor = () => lmW, captureStaged = () => ({W: rows.slice()})
+          let changes = [], pushUndo = entry => changes.push(entry), saves = [], apply = () => saves.push(rows.slice())
+          for (let lane of ['W', 'L']) {
+            dirty = false
+            rows = ['First','Second']
+            beginGesture()
+            moveItem(lane, 0, 1)
+            endGesture('Move')
+            handle()
+            assert.deepEqual(saves.pop(), ['Second','First'])
+            assert.equal(changes.length, 1)
+            changes = []
+            for (let previous of [true, false]) {
+              dirty = previous
+              beginGesture()
+              moveItem(lane, 1, 0)
+              moveItem(lane, 0, 1)
+              endGesture('Move')
+              assert.equal(dirty, previous)
+              assert.equal(changes.length, 0)
+            }
+          }
+        """, "onOpenedChanged:")
+
+
 if __name__ == "__main__":
     if not NODE:
         print("test_qml_bodies: node not found — the QML body gate cannot run")

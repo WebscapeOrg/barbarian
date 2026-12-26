@@ -466,7 +466,9 @@ Panel {
     var before = gestureState
     gestureState = null
     changeDepth--
-    if (stagedKey(before) !== stagedKey(captureStaged())) pushUndo({ label: label, state: before })
+    if (stagedKey(before) === stagedKey(captureStaged())) return
+    pushUndo({ label: label, state: before })
+    dirty = true
   }
 
   // A change that has already happened outside the panel, with the actions that reverse and

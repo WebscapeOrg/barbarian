@@ -37,6 +37,9 @@ follow the layout — `h`/`l` walk a row, `j`/`k` hop rows (the desks' row inclu
 carry, `J`/`K` throw, `x` hides a widget or deletes a desk. The choice is remembered in
 `~/.local/state/omarchy/barbarian.json`.
 
+Closing the panel saves a list drag even when that was the only change.
+Dragging back to the original position leaves earlier changes and Undo alone.
+
 ## Adding, reordering and deleting desks
 
 **+ Add workspace** sits at the far end of the desks' row in icon view (the right end, or the left
