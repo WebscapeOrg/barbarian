@@ -432,6 +432,40 @@ class PanelActions(unittest.TestCase):
         """)
 
 
+    def test_external_image_picker_waits_for_desk_numbers_but_pins_can_be_queued(self):
+        self.exercise("Panel.qml", "desksChanged canAddImage bgAddImage bgPick", """
+          let deskSlots = [1,2], order = [2,1], deskMerges = {}, fresh = false
+          let lmW = {count: 2, get: i => ({num: order[i], fresh: fresh})}
+          let bgPicking = 2, closed = 0, close = () => closed++, addScript = 'pick'
+          let jobs = [], Quickshell = {execDetached: args => jobs.push(args)}
+          let reptilePanel = {renumbering: false}, rowForWs = () => 0
+          let pins = [], applyPin = (number, path) => pins.push([number,path])
+          bgAddImage()
+          assert.equal(bgPicking, 2)
+          assert.equal(closed, 0)
+          assert.equal(jobs.length, 0)
+          assert.equal(canAddImage(), false)
+          bgPick(2, 'picture.png')
+          assert.deepEqual(pins, [[2, 'picture.png']])
+          bgPicking = 2
+          order = [1,2]
+          deskMerges = {3:2}
+          bgAddImage()
+          deskMerges = {}
+          fresh = true
+          bgAddImage()
+          fresh = false
+          reptilePanel.renumbering = true
+          bgAddImage()
+          assert.equal(jobs.length, 0)
+          reptilePanel.renumbering = false
+          assert.equal(canAddImage(), true)
+          bgAddImage()
+          assert.equal(closed, 1)
+          assert.deepEqual(jobs, [['pick','2']])
+        """)
+
+
 if __name__ == "__main__":
     if not NODE:
         print("test_qml_bodies: node not found — the QML body gate cannot run")

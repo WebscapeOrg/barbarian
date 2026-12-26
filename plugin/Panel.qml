@@ -1129,12 +1129,16 @@ Panel {
   // folder, stock `omarchy theme bg install`, and left the rest to hand). bin/ws-bg-add does
   // all of it and takes as long as Dave takes to choose, so it runs detached and the panel
   // closes first: the grid fills the screen, and the desk repaints the moment he picks.
+  function canAddImage() {
+    return bgPicking >= 0 && !reptilePanel.renumbering && !desksChanged()
+  }
+
   function bgAddImage() {
+    if (!canAddImage()) return
     var n = bgPicking
-    if (n < 0) return
     bgPicking = -1
     close()
-    Quickshell.execDetached(["sh", "-c", '"' + addScript + '" ' + n + " >/dev/null 2>&1"])
+    Quickshell.execDetached([addScript, String(n)])
   }
 
   function bgRemove(path) {
@@ -3505,14 +3509,20 @@ Panel {
 
               Text {
                 anchors.centerIn: parent
-                text: "+"
+                width: parent.width - Style.space(12)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: addImageArea.enabled ? "+" : reptilePanel.renumbering
+                  ? "Wait for desks to move." : "Apply desk changes before adding an image."
                 textFormat: Text.PlainText
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.display
+                font.pixelSize: addImageArea.enabled ? Style.font.display : Style.font.caption
                 color: root.muted
               }
               MouseArea {
+                id: addImageArea
                 anchors.fill: parent
+                enabled: root.canAddImage()
                 onClicked: root.bgAddImage()
               }
             }

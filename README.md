@@ -129,6 +129,10 @@ The picker maps pins back to their tiles, so hiding that picture and undoing
 the change affect the same desks even when the displayed file is a copy.
 A personal picture with a matching name stays separate.
 
+While desk numbers are changing, you can still pick a picture from the
+panel. Apply the desk changes before using **+** to add an image from
+outside the panel. This keeps the external picker on the intended desk.
+
 ## Themes
 
 The palette button beside the view toggle, or `t`, closes the panel and opens a full-screen grid
