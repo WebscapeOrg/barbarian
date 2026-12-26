@@ -1,0 +1,82 @@
+import QtQuick
+import QtTest
+import QtQuick.Controls as Controls
+
+Item {
+  id: root
+  width: 600
+  height: 300
+  property var style: ({space: n => n, font: {caption: 13, body: 15}})
+  property color foreground: "white"
+  property color accent: "blue"
+  property color muted: "gray"
+  property string fontFamily: "Sans"
+  property string iconX: "x"
+  property var bar: null
+  property var adding: null
+  property int addAnchor: -1
+  property var model: ({rounding: 0})
+  property var wins: [
+    {x: 0, y: 0, w: 0.5, h: 1, label: "Editor", title: "", open: true, block: [0,0,0.48,1]},
+    {x: 0.5, y: 0, w: 0.5, h: 1, label: "Notes", title: "", open: true, share: 0.5, block: [0.52,0,0.48,1]}
+  ]
+  property var splits: [{i: 1, axis: "v", cx: 0, cy: 0, cw: 1, ch: 1, pos: 0.5}]
+  property var edits: []
+  function edit(args) { edits = edits.concat([args]) }
+  BOARD_ACTIONS
+
+  component Button: Controls.AbstractButton {
+    property bool bordered
+    property color foreground
+    property color accent
+    property string fontFamily
+    property int fontSize
+    objectName: text
+    implicitWidth: 90
+    implicitHeight: 34
+  }
+  Item {
+    id: board
+    anchors.fill: parent
+    property int px: 1
+    property int lineInset: 0
+    BOARD_DELEGATES
+  }
+  TestCase {
+    name: "Board"
+    when: windowShown
+    function init() {
+      root.adding = null
+      root.addAnchor = -1
+      root.edits = []
+    }
+    function test_placement() {
+      for (let side of ["→ right", "↓ below"]) {
+        root.adding = {klass: "writer", title: ""}
+        mouseClick(board, 100, 100)
+        compare(root.addAnchor, 0)
+        let button = findChild(board, side)
+        tryVerify(() => button.visible && button.parent.width > 0)
+        waitForPolish(button.parent)
+        mouseClick(button)
+        compare(root.edits.length, 1)
+        compare(root.edits[0], ["add","writer","0",side === "→ right" ? "r" : "d",""])
+        root.edits = []
+      }
+    }
+    function test_resize() {
+      mouseClick(board, 303, 90)
+      compare(root.edits.length, 0)
+      mousePress(board, 300, 90)
+      mouseMove(board, 322, 90)
+      mouseMove(board, 350, 90)
+      mouseMove(board, 300, 90)
+      mouseRelease(board, 300, 90)
+      compare(root.edits.length, 0)
+      mouseDrag(board, 300, 90, 60, 0)
+      compare(root.edits.length, 1)
+      compare(root.edits[0][0], "share")
+      verify(Number(root.edits[0][2]) > 0.5)
+    }
+  }
+}

@@ -258,7 +258,9 @@ Panel {
   function swapWith(i, j) { if (i !== j) edit(["swap", String(i), String(j)]) }
   function setShare(i, share) {
     share = Math.max(0.1, Math.min(0.9, share))
-    edit(["share", String(i), share.toFixed(3)])
+    var recorded = wins[i].share ?? 0.5
+    if (share.toFixed(3) !== recorded.toFixed(3))
+      edit(["share", String(i), share.toFixed(3)])
   }
 
   function pickApp(klass, title, label) {
@@ -2303,6 +2305,7 @@ Panel {
 
                 MouseArea {
                   id: dragArea
+                  enabled: !cell.anchorHere
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: root.adding ? Qt.PointingHandCursor
@@ -2382,6 +2385,11 @@ Panel {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: line.vertical ? Qt.SizeHorCursor : Qt.SizeVerCursor
+                    property real startPosition: 0
+                    onPressed: function(mouse) {
+                      var point = mapToItem(board, mouse.x, mouse.y)
+                      startPosition = line.vertical ? point.x : point.y
+                    }
                     drag.target: handle
                     drag.axis: line.vertical ? Drag.XAxis : Drag.YAxis
                     // A side keeps at least a tenth of the cell, as ws-layout clamps it.
@@ -2389,12 +2397,14 @@ Panel {
                     drag.maximumX: line.vertical ? (line.cellX + line.cellW * 0.9) - line.x : 0
                     drag.minimumY: line.vertical ? 0 : (line.cellY + line.cellH * 0.1) - line.y
                     drag.maximumY: line.vertical ? 0 : (line.cellY + line.cellH * 0.9) - line.y
-                    onReleased: {
-                      var share = line.vertical
-                        ? ((line.x + handle.x + line.grab / 2) - line.cellX) / line.cellW
-                        : ((line.y + handle.y + line.grab / 2) - line.cellY) / line.cellH
+                    onReleased: function(mouse) {
+                      var point = mapToItem(board, mouse.x, mouse.y)
+                      var delta = (line.vertical ? point.x : point.y) - startPosition
+                      var moved = line.vertical ? handle.x !== 0 : handle.y !== 0
                       handle.x = 0; handle.y = 0
-                      root.setShare(line.modelData.i, share)
+                      if (!moved || !delta) return
+                      var recorded = root.wins[line.modelData.i].share ?? 0.5
+                      root.setShare(line.modelData.i, recorded + delta / (line.vertical ? line.cellW : line.cellH))
                     }
                     onCanceled: { handle.x = 0; handle.y = 0 }
                   }

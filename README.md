@@ -185,6 +185,10 @@ Equal columns places the tiled windows left to right, then checks each
 split twice against the usable width and gaps. If placement fails, it
 tries to tile the original windows again and leaves floating guests alone.
 
+When placing a window, the selected block gives its right and below buttons
+priority. A divider must move and change the recorded share at three decimal
+places before the panel schedules a restore.
+
 ## What's inside
 
 - **`plugin/`** — the Quickshell bar widget (`atlas.arrange`) and, as the same plugin's

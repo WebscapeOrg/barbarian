@@ -296,6 +296,25 @@ class PanelActions(unittest.TestCase):
         """, "onOpenedChanged:")
 
 
+    def test_board_pointer_actions(self):
+        source = (ROOT / "plugin/Reptile.qml").read_text()
+        start = source.rindex("Repeater {", 0, source.index("model: root.wins"))
+        end = source.index("Repeater {", source.index("model: root.splits"))
+        delegates = source[start:end].replace("Style.", "style.").replace("Commons.Color.background", '"black"')
+        functions, _ = scan_source(source)
+        actions = "\n".join(f"function {name}({','.join(params)}) {{ {body} }}"
+                            for name, params, body in functions if name in ("setShare", "placeAdding"))
+        with tempfile.TemporaryDirectory() as directory:
+            test = Path(directory) / "tst_board.qml"
+            test.write_text((ROOT / "tests/board.qml.in").read_text()
+                            .replace("BOARD_DELEGATES", delegates).replace("BOARD_ACTIONS", actions))
+            result = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", directory, "-o", "-,txt"],
+                                    env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "basic"},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("4 passed", result.stdout)
+
+
 if __name__ == "__main__":
     if not NODE:
         print("test_qml_bodies: node not found — the QML body gate cannot run")
