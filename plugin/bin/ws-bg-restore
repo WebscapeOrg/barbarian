@@ -17,6 +17,7 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current"
 THEME="$(cat "$STATE/theme.name" 2>/dev/null)"
 [ -n "$THEME" ] || { echo "ws-bg-restore: no current theme name" >&2; exit 1; }
 THEMEBG="$(readlink -f "$STATE/theme")/backgrounds"
+USERBG="$(realpath -m -- "$HOME/.config/omarchy/backgrounds")/$THEME"
 HIDDEN="$HOME/.config/omarchy/workspace-backgrounds/$THEME/hidden-images"
 
 IMG="$(realpath -s -- "$IMG")"
@@ -27,9 +28,9 @@ case "$(realpath -- "${IMG%/*}")" in
       if [ -s "$HIDDEN.tmp" ]; then mv -f -- "$HIDDEN.tmp" "$HIDDEN"; else rm -f -- "$HIDDEN.tmp" "$HIDDEN"; fi
     fi
     ;;
-  "$HOME/.config/omarchy/backgrounds/$THEME")
+  "$USERBG")
     if [[ ! -e "$IMG" && ! -L "$IMG" ]]; then
-      uri="$(gio trash --list 2>/dev/null | awk -F'\t' -v want="$IMG" '$2 == want { hit = $1 } END { print hit }')"
+      uri="$(gio trash --list 2>/dev/null | awk -F'\t' -v want="$USERBG/${IMG##*/}" '$2 == want { hit = $1 } END { print hit }')"
       [ -n "$uri" ] || { echo "ws-bg-restore: $IMG is not in the trash" >&2; exit 1; }
       gio trash --restore "$uri"
     fi

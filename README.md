@@ -123,7 +123,9 @@ machine-configuration repo it grew up in (51 commits of history carried over).
 Choosing Auto or another image keeps hand-placed pin files under
 `replaced-wsN.*`, numbering older backups. Undo can restore the original
 file. Removing a personal image sends only the selected entry to the trash.
-If that fails, the image, pins and Undo history stay in place.
+If that fails, the image, pins and Undo history stay in place. Removing
+an image and undoing the removal also work through a linked home or
+backgrounds folder. A link to another picture goes to the trash itself.
 
 A theme tile uses the stable copy in the installed theme or stock theme.
 The picker maps pins back to their tiles, so hiding that picture and undoing

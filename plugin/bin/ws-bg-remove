@@ -18,11 +18,12 @@ IMG="${1:?usage: ws-bg-remove <image-path>}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current"
 THEME="$(cat "$STATE/theme.name" 2>/dev/null)"
 [ -n "$THEME" ] || { echo "ws-bg-remove: no current theme name" >&2; exit 1; }
-USERBG="$HOME/.config/omarchy/backgrounds/$THEME"
+ADDITIONS="$HOME/.config/omarchy/backgrounds"
+USERBG="$(realpath -m -- "$ADDITIONS")/$THEME"
 THEMEBG="$(readlink -f "$STATE/theme")/backgrounds"
 IMG="$(realpath -s -- "$IMG")"
 parent="$(realpath -- "${IMG%/*}")"
-if [[ "${IMG%/*}" == "$USERBG" && "$parent" == "$USERBG" ]]; then
+if [[ "$parent" == "$USERBG" && ( "${IMG%/*}" == "$ADDITIONS/$THEME" || "${IMG%/*}" == "$USERBG" ) ]]; then
   HOW=trash
 elif [ "$parent" = "$THEMEBG" ]; then
   HOW=hide
@@ -32,7 +33,7 @@ else
 fi
 [ -f "$IMG" ] || { echo "No such image: $IMG" >&2; exit 1; }
 
-stable="$IMG"
+stable="$parent/${IMG##*/}"
 if [ "$HOW" = hide ]; then
   picker="$(dirname "$(readlink -f "$0")")/ws-bg-pick"
   stable="$("$picker" --identity "$IMG")" || stable="$IMG"
@@ -52,7 +53,7 @@ if [ "$HOW" = hide ]; then
   grep -qxF -- "${IMG##*/}" "$PINDIR/hidden-images" 2>/dev/null \
     || printf '%s\n' "${IMG##*/}" >> "$PINDIR/hidden-images"
 else
-  gio trash -- "$IMG"
+  gio trash -- "$stable"
 fi
 
 for pin in "${pins[@]}"; do

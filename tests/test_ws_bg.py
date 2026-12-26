@@ -411,6 +411,37 @@ esac""")
         self.assertNotEqual(refused.returncode, 0)
         self.assertTrue(other.exists())
 
+    def test_remove_and_undo_across_a_linked_home(self):
+        self.check_linked_addition(self.home)
+
+    def test_remove_and_undo_across_a_linked_backgrounds_folder(self):
+        self.check_linked_addition(self.own_bg.parent)
+
+    def check_linked_addition(self, folder):
+        real = folder.rename(self.tmp / "real")
+        folder.symlink_to(real)
+        other = self.own_bg.parent / "other" / "two.jpg"
+        other.parent.mkdir(exist_ok=True)
+        draw(other)
+        entry = self.own_bg / "one.jpg"
+        entry.symlink_to(other)
+        self.run_script(PICK, 2, entry)
+        self.pin(3, entry.parent.resolve() / entry.name)
+        self.stub("gio", r"""case "$2" in
+  --) printf '%s/%s' "$(realpath -- "${3%/*}")" "${3##*/}" > "$HOME/origin"; mv -- "$3" "$HOME/trash" ;;
+  --list) printf 'trash:///one.jpg\t%s\n' "$(cat "$HOME/origin")" ;;
+  --restore) mv -- "$HOME/trash" "$(cat "$HOME/origin")" ;;
+esac""")
+        result = self.run_script(REMOVE, entry)
+        self.assertIn("unpinned ws2", result.stdout)
+        self.assertIn("unpinned ws3", result.stdout)
+        self.assertTrue(other.is_file())
+        self.assertFalse(entry.is_symlink())
+        self.assertEqual(self.pinned(), {})
+        self.run_script(RESTORE, entry, 2, 3)
+        self.assertTrue(entry.is_symlink())
+        self.assertEqual(self.pinned(), {"ws2.jpg": str(entry), "ws3.jpg": str(entry)})
+
     def test_pick_hide_and_restore_share_the_shipped_identity(self):
         image = self.theme_bg / "2-b.jpg"
         stable = self.themes / "cat/backgrounds/2-b.jpg"
