@@ -1488,7 +1488,7 @@ Panel {
   }
   function readAgainAfterOrder() {
     if (!desksOnTheMove || reptilePanel.renumbering || readProc.running) return
-    if (opened && !dirty && !gestureState) readRows()
+    if (opened && !dirty && !gestureState && !iconDrag.busy) readRows()
   }
   Connections {
     target: reptilePanel
@@ -2702,7 +2702,11 @@ Panel {
           else root.moveAcross(fromRow.lane, fromIndex, toRow.lane, toIndex)
         }
         onDragCancelled: keyCatcher.Accessible.announce("Drag cancelled", Accessible.Polite)
-        onBusyChanged: if (!busy) Qt.callLater(root.focusIconCursor)
+        onBusyChanged: {
+          if (busy) return
+          Qt.callLater(root.focusIconCursor)
+          Qt.callLater(root.readAgainAfterOrder)
+        }
 
         IconTile {
           entry: iconDrag.entry

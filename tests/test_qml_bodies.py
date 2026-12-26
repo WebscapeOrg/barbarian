@@ -403,7 +403,7 @@ class PanelActions(unittest.TestCase):
 
     def test_a_panel_opened_during_a_new_order_lists_the_desks_when_it_has_ended(self):
         self.exercise("Panel.qml", "readRows readAgainAfterOrder fillWorkspaces displayName", """
-          let opened = true, dirty = false, gestureState = null, desksOnTheMove = false
+          let opened = true, dirty = false, gestureState = null, iconDrag = {busy: false}, desksOnTheMove = false
           let reptilePanel = {renumbering: true}, readProc = {}, pickScript = 'pick', applyScript = 'bar'
           let rows = ['old'], lmW = {clear: () => rows = [], append: row => rows.push(row.name)}
           let baseSlots, liveIds, canEditDesks, deskMerges = {2: 1}, syncDeskSlots = () => {}
@@ -452,7 +452,7 @@ class PanelActions(unittest.TestCase):
     def test_a_drag_that_outlasts_a_new_order_ends_with_the_desks_read_again(self):
         self.exercise("Panel.qml", "readAgainAfterOrder endGesture", """
           let opened = true, desksOnTheMove = true, reptilePanel = {renumbering: false}, readProc = {running: false}
-          let staged = 'before', gestureState = staged, dirty = false, changeDepth = 1, reads = 0, later = []
+          let staged = 'before', gestureState = staged, iconDrag = {busy: false}, dirty = false, changeDepth = 1, reads = 0, later = []
           let captureStaged = () => staged, stagedKey = key => key, pushUndo = () => {}, readRows = () => reads++
           let Qt = {callLater: next => later.push(next)}
           readAgainAfterOrder()
@@ -470,6 +470,23 @@ class PanelActions(unittest.TestCase):
           assert.equal(dirty, true)
           assert.equal(reads, 1)
         """, "onGestureStateChanged:")
+
+    def test_an_icon_held_while_a_new_order_ends_is_not_put_back(self):
+        self.exercise("Panel.qml", "readAgainAfterOrder", """
+          let opened = true, desksOnTheMove = true, reptilePanel = {renumbering: false}, readProc = {running: false}
+          let gestureState = null, dirty = false, busy = true, reads = 0, later = []
+          let iconDrag = {get busy() { return busy }}, readRows = () => reads++
+          let Qt = {callLater: next => later.push(next)}, root = {focusIconCursor() {}, readAgainAfterOrder}
+          let finishDrag = () => { busy = false; handle(); later.splice(0).forEach(next => next()) }
+          readAgainAfterOrder()
+          assert.equal(reads, 0)
+          finishDrag()
+          assert.equal(reads, 1)
+          busy = true
+          dirty = true
+          finishDrag()
+          assert.equal(reads, 1)
+        """, "onBusyChanged:")
 
     def test_five_list_columns_are_as_wide_as_three(self):
         self.exercise("Panel.qml", "panelWidth", """
