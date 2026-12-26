@@ -259,7 +259,7 @@ class WindowIdentity(unittest.TestCase):
         with mock.patch.object(engine, "on_ws", return_value=[magpie, stray]), \
              mock.patch.object(engine, "dispatch", side_effect=lambda cmd: closed.append(cmd)), \
              mock.patch.object(engine, "wait_until", return_value=True):
-            engine.close_extras(4, {"✉️ Magpie Mail": 1})
+            engine.close_extras(4, [{"win": magpie}], [])
         self.assertEqual(len(closed), 1)
         self.assertIn("0xclose", closed[0])
         self.assertNotIn("0xkeep", closed[0])
@@ -273,8 +273,7 @@ class WindowIdentity(unittest.TestCase):
         with mock.patch.object(engine, "on_ws", return_value=[placeholder, real]), \
              mock.patch.object(engine, "dispatch", side_effect=lambda cmd: closed.append(cmd)), \
              mock.patch.object(engine, "wait_until", return_value=True):
-            engine.close_extras(4, {engine.app_identity({"class": "org.quickshell",
-                                                         "title": "🐦 Magpie"}): 1})
+            engine.close_extras(4, [{"win": placeholder}], [])
         self.assertEqual(len(closed), 1)
         self.assertIn("0xph", closed[0])
 
@@ -634,7 +633,7 @@ class LinkWindows(unittest.TestCase):
         with mock.patch.object(engine, "on_ws", return_value=[gmail, link, stray]), \
              mock.patch.object(engine, "dispatch", side_effect=lambda cmd: closed.append(cmd)), \
              mock.patch.object(engine, "wait_until", return_value=True):
-            self.assertEqual(engine.close_extras(4, {self.GMAIL: 1}), 1)
+            self.assertEqual(engine.close_extras(4, [{"win": gmail}], []), 1)
         self.assertEqual(len(closed), 1)
         self.assertIn("0xstray", closed[0])
 
@@ -936,7 +935,6 @@ class Reseat(unittest.TestCase):
 
     def test_a_restore_holds_the_arrange_lock_while_it_runs(self):
         observed = {}
-        original = engine._restore
 
         def spy(ws, name, steps, floats, desk, say):
             observed["arranging"] = engine.arranging_now()
@@ -945,7 +943,8 @@ class Reseat(unittest.TestCase):
         record = {"workspace": 4, "name": "Clear Cut", "format": 2, "floating": [],
                   "windows": []}
         pathlib.Path(self.tmp.name, "ws4.json").write_text(json.dumps(record))
-        with mock.patch.object(engine, "_restore", side_effect=spy), \
+        with mock.patch.object(engine, "SNAP_DIR", self.tmp.name), \
+             mock.patch.object(engine, "_restore", side_effect=spy), \
              mock.patch.object(engine, "ANNOUNCE", False):
             self.assertEqual(engine.restore(4), 0)
         self.assertTrue(observed.get("arranging"))
@@ -957,6 +956,70 @@ class Reseat(unittest.TestCase):
         self.assertTrue([c for c in dispatched if "preselect r" in c])
 
 
+class RestoreSelection(unittest.TestCase):
+    def test_restore_keeps_named_windows_in_both_closing_passes(self):
+        for floating in (True, False):
+            with self.subTest(floating=floating):
+                self.check_restore(floating)
+
+    def check_restore(self, floating):
+        project = dict(WindowIdentity.win("Project", "0x1", "foot"), floating=floating)
+        scratch = dict(project, title="Scratch", address="0x2")
+        guest = dict(project, address="0x3", **{"class": "Visitor"})
+        live = [project, scratch, guest]
+        closed = []
+
+        def dispatch(command):
+            window = next(c for c in live if "address:" + c["address"] in command)
+            closed.append(window["title"])
+            live.remove(window)
+
+        def rebuild(*args):
+            live.append(dict(scratch, address="0x4"))
+            return [], [], [], 0
+
+        steps = [{"win": WindowIdentity.win("Other", "0x5", "editor"), "after": None, "side": None}]
+        if not floating:
+            steps.append({"win": project, "after": 0, "side": "r"})
+        with mock.patch.object(engine, "on_ws", return_value=live), \
+             mock.patch.object(engine, "dispatch", side_effect=dispatch), \
+             mock.patch.object(engine, "wait_until"), mock.patch.object(engine, "stand_on"), \
+             mock.patch.object(engine, "quick_app_prefixes", return_value=["Visitor"]), \
+             mock.patch.object(engine, "launcher_or_recorded", return_value="editor"), \
+             mock.patch.object(engine, "rebuild", side_effect=rebuild), \
+             mock.patch.object(engine, "restore_floats", return_value=([], [], 0)):
+            engine._restore(1, "Desk", steps, [project] if floating else [], "Desk", mock.Mock())
+        self.assertEqual(closed, ["Scratch", "Scratch"])
+        self.assertEqual(live, [project, guest])
+
+    def test_second_pass_keeps_a_skipped_tile_that_appears_during_rebuild(self):
+        project = WindowIdentity.win("Project", "0x1", "foot")
+        editor = WindowIdentity.win("Other", "0x2", "editor")
+        live = []
+        steps = [{"win": editor, "after": None, "side": None},
+                 {"win": project, "after": 0, "side": "r"}]
+
+        def rebuild(ws, plan, assigned):
+            self.assertEqual([step["win"] for step in plan], [editor])
+            live.extend([editor, dict(project, floating=True)])
+            return [], [], [], 0
+
+        with mock.patch.object(engine, "on_ws", return_value=live), \
+             mock.patch.object(engine, "dispatch") as dispatch, \
+             mock.patch.object(engine, "wait_until"), mock.patch.object(engine, "stand_on"), \
+             mock.patch.object(engine, "can_reopen", side_effect=lambda window, ws: window == editor), \
+             mock.patch.object(engine, "launcher_or_recorded", return_value="editor"), \
+             mock.patch.object(engine, "rebuild", side_effect=rebuild):
+            engine._restore(1, "Desk", steps, [], "Desk", mock.Mock())
+        self.assertEqual(len(live), 2)
+        dispatch.assert_not_called()
+
+    def test_real_window_beats_a_placeholder_with_the_recorded_title(self):
+        real = WindowIdentity.win("New title", "0x1", "foot")
+        placeholder = dict(real, title="Old title", address="0x2", placeholder="abcdef")
+        self.assertEqual(engine.assign([{"win": placeholder}], [placeholder, real]), {0: real})
+        self.assertEqual(engine.match_floats([placeholder], [placeholder, real]), {0: real})
+
+
 if __name__ == "__main__":
-    sys.dont_write_bytecode = True
     unittest.main()

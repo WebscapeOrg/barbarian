@@ -169,6 +169,10 @@ edits. `ws-layout features` reads the values, and `ws-layout features <name> tru
 one. These settings are not offered as Caboodle switches: they matter only at the desk, where the
 panel already has them, and the installer removes the switches it used to install.
 
+Restore matches real windows by title before falling back to app identity or
+placeholders. Both passes check tiled and floating recordings before requesting
+that extras close. Quick apps and link windows stay open.
+
 ## What's inside
 
 - **`plugin/`** — the Quickshell bar widget (`atlas.arrange`) and, as the same plugin's

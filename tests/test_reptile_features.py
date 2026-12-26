@@ -436,8 +436,8 @@ hl = {
     def test_disabled_closing_skips_both_restore_culls(self):
         self.configure(close_extras=False)
         with mock.patch.object(layout, "on_ws") as windows, mock.patch.object(layout, "dispatch") as dispatch:
-            self.assertEqual(layout.close_extras(1, {}), 0)
-            self.assertEqual(layout.close_extras(1, {}), 0)
+            self.assertEqual(layout.close_extras(1, [], []), 0)
+            self.assertEqual(layout.close_extras(1, [], []), 0)
         windows.assert_not_called()
         dispatch.assert_not_called()
 
@@ -447,7 +447,7 @@ hl = {
         tiled = {**floating, "address": "0xt", "floating": False}
         with mock.patch.object(layout, "on_ws", return_value=[floating, tiled]), \
              mock.patch.object(layout, "dispatch") as dispatch, mock.patch.object(layout, "wait_until"):
-            self.assertEqual(layout.close_extras(1, {}), 1)
+            self.assertEqual(layout.close_extras(1, [], []), 1)
         self.assertIn("0xt", dispatch.call_args.args[0])
 
     def test_floating_off_never_launches_or_repositions(self):

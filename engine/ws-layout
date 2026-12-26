@@ -733,21 +733,22 @@ def put_float(c, rec, g):
     dispatch(f'hl.dsp.window.move({{ x = {x}, y = {y}, window = "address:{address}" }})')
 
 
-def match_floats(floats, live):
-    """Each recorded floating window to one on the desk: same class and title first, then class.
-    Like assign(): a Quickshell plugin window matches only within its summons identity, never
-    by the shared class alone — and a summons app that left the shell matches across the eras'
-    classes, its window then the standalone app's."""
+def match_windows(records, live):
     pool, found = list(live), {}
-    for exact in (True, False):
-        for i, rec in enumerate(floats):
+    for placeholder, exact in ((False, True), (False, False), (True, True), (True, False)):
+        for i, record in enumerate(records):
             if i in found:
                 continue
-            c = next((c for c in pool if window_matches(c, rec, exact)), None)
-            if c:
-                found[i] = c
-                pool.remove(c)
+            match = next((c for c in pool if bool(c.get("placeholder")) == placeholder
+                          and window_matches(c, record, exact)), None)
+            if match:
+                found[i] = match
+                pool.remove(match)
     return found
+
+
+def match_floats(floats, live):
+    return match_windows(floats, live)
 
 
 def restore_floats(ws, floats, say):
@@ -908,51 +909,30 @@ def record_from_steps(ws, name, steps, floats=()):
 
 # ----------------------------------------------------------------- restore
 
-def close_extras(ws, need):
-    """Close what the recording does not list — never a seat. Placeholders go first, then
-    floating strays (a dialog left behind), then the oldest tiled copies; the newest of a class
-    is the one kept. The buckets and the counts are by summons identity where there is one —
-    Quickshell plugin windows share a class, and a cull by class alone could keep the wrong
-    plugin's window and close the recorded one."""
+def close_extras(ws, steps, floats):
     if not features.enabled("close_extras"):
         return 0
     restore_floating = features.enabled("floating_windows")
-    have = {}
-    for c in without_links(on_ws(ws)):
-        have.setdefault(app_identity(c), []).append(c)
-    closing = []
-    for klass, windows in have.items():
-        if never_close(windows[0]["class"]):
+    live = without_links(on_ws(ws))
+    candidates = sorted(live, key=lambda c: (not c.get("placeholder"), not c["floating"]))
+    records = [s["win"] for s in steps] + floats
+    matched = match_windows(records, reversed(candidates))
+    keep = {c["address"] for c in matched.values()}
+    closing = set()
+    for c in candidates:
+        if c["address"] in keep or never_close(c["class"]):
             continue
-        windows = ([c for c in windows if c.get("placeholder")]
-                   + [c for c in windows if c["floating"] and not c.get("placeholder")]
-                   + [c for c in windows if not c["floating"] and not c.get("placeholder")])
-        for c in windows[: max(0, len(windows) - need.get(klass, 0))]:
-            if c["floating"] and not restore_floating:
-                continue
-            dispatch(f'hl.dsp.window.close({{ window = "address:{c["address"]}" }})')
-            closing.append(c["address"])
+        if c["floating"] and not restore_floating:
+            continue
+        dispatch(f'hl.dsp.window.close({{ window = "address:{c["address"]}" }})')
+        closing.add(c["address"])
     if closing:
-        wait_until(lambda: not {c["address"] for c in clients()} & set(closing), 3.0)
+        wait_until(lambda: not {c["address"] for c in clients()} & closing, 3.0)
     return len(closing)
 
 
 def assign(steps, live):
-    """Match each recorded window to one on the desk: same class and title first, then same class.
-    A Quickshell plugin window is only ever matched within its summons identity — its class is
-    the whole shell's — while ordinary apps keep the title-change fallback, and a summons app
-    that left the shell matches across the eras' classes."""
-    pool, assigned = list(by_position(live)), {}
-    for exact in (True, False):
-        for i, s in enumerate(steps):
-            if i in assigned:
-                continue
-            w = s["win"]
-            c = next((c for c in pool if window_matches(c, w, exact)), None)
-            if c:
-                assigned[i] = c
-                pool.remove(c)
-    return assigned
+    return match_windows([s["win"] for s in steps], by_position(live))
 
 
 def same_arrangement(live, steps, assigned):
@@ -1415,9 +1395,8 @@ def _restore(ws, name, steps, floats, desk, say):
     # 1. Close anything the recording does not have — never a seat's terminal. A recorded
     #    floating window counts towards what the desk may keep, or closing would undo the
     #    placing that follows.
-    need = Counter(app_identity(s["win"]) for s in steps) \
-        + Counter(app_identity(f) for f in floats)
-    closed = close_extras(ws, need)
+    recorded_steps = steps
+    closed = close_extras(ws, recorded_steps, floats)
     if closed:
         say()
 
@@ -1490,7 +1469,7 @@ def _restore(ws, name, steps, floats, desk, say):
     floats_opened, floats_unopenable, floated = restore_floats(ws, floats, say)
     unplaced += floats_unopenable
     # Chrome from cold can bring last session's windows with it — close those too.
-    closed += close_extras(ws, need)
+    closed += close_extras(ws, recorded_steps, floats)
 
     placed = len(steps) + len(floats) - len(failed) - len(unplaced)
     stood_in = len(unopenable) - len(unplaced)
