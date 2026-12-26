@@ -5,7 +5,8 @@
 hl.monitor({ output = "WAYLAND-1", mode = "1280x720", position = "1600x0", scale = 1 })
 hl.monitor({ output = "BARBTEST", mode = "1600x1400", position = "0x0", scale = 1 })
 hl.config({ misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
-            animations = { enabled = false } })
+            animations = { enabled = false },
+            dwindle = { preserve_split = true, force_split = 2 } })
 local desks = {
   { id = "1", name = "the main machine" },
   { id = "2", name = "Webscape" },
