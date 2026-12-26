@@ -230,6 +230,9 @@ and keeps the original shortcut and settings.
 If a recorded tile reopens floating, the automatic arrangement places it
 back in the tiled layout even when it is the only recorded window present.
 
+Removing a Quick app first brings its hidden windows to the active desk.
+The shortcut stays available if the desktop cannot confirm that move.
+
 ## What's inside
 
 - **`plugin/`** — the Quickshell bar widget (`atlas.arrange`) and, as the same plugin's

@@ -295,7 +295,11 @@ class FeatureTest(unittest.TestCase):
         self.apps.write_text(damaged)
         with mock.patch.object(features, "shortcut_engine", return_value=quick), \
              mock.patch.object(quick, "hypr_eval") as reveal, \
-             mock.patch.object(quick, "desktop_command"):
+             mock.patch.object(quick, "desktop_command", side_effect=[
+                 mock.Mock(stdout='[{"address":"0x1","workspace":{"id":-3,"name":"special:quick-test"}}]'),
+                 mock.Mock(stdout='{"id":2}'),
+                 mock.Mock(stdout='[{"address":"0x1","workspace":{"id":2,"name":"Desk"}}]'),
+                 None, None]):
             features.set_feature("quick_apps", False)
             self.assertFalse(features.enabled("quick_apps"))
             self.assertNotIn("o.bind(", self.bindings.read_text())
@@ -375,6 +379,62 @@ hl = {
         self.assertIn("already claims", quick.validate(other, quick.read_list()))
         with mock.patch.object(layout, "QUICK_APPS_FILE", self.apps):
             self.assertTrue(layout.never_close("TEST-App-Page"))
+
+    def test_removal_releases_only_this_apps_windows_and_checks_the_result(self):
+        for move in (False, True):
+            with self.subTest(move=move):
+                self.check_removal(move)
+
+    def check_removal(self, move):
+        windows = {address: {"id": -4, "name": "special:quick-test"} for address in ("0x1", "0x2")}
+        windows["0x3"] = {"id": -5, "name": "special:quick-test-other"}
+        active = {"id": 7, "name": "Seven"}
+        before = self.apps.read_bytes()
+        moved = []
+
+        def desktop(arguments):
+            if arguments[0] == "clients":
+                return mock.Mock(stdout=json.dumps([{"address": key, "workspace": ws} for key, ws in windows.items()]))
+            if arguments[0] == "activeworkspace":
+                return mock.Mock(stdout=json.dumps(active))
+            if arguments[0] == "reload":
+                return
+            self.assertEqual(arguments[0], "eval")
+            self.assertEqual(self.apps.read_bytes(), before)
+            fixture = """
+local windows = {
+  {address="0x1",workspace={name="special:quick-test"}},
+  {address="0x2",workspace={name="special:quick-test"}},
+  {address="0x3",workspace={name="special:quick-test-other"}}
+}
+hl = {
+  get_active_window=function() return nil end,
+  get_active_workspace=function() return {name="Seven"} end,
+  get_cursor_pos=function() return nil end,
+  get_windows=function() return windows end,
+  dsp={window={move=function(args) return args end}},
+  dispatch=function(args) print(args.window, args.workspace) end
+}
+"""
+            result = subprocess.run(["lua", "-"], input=fixture + arguments[1], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for line in result.stdout.splitlines():
+                window, desk = line.split()
+                self.assertEqual(desk, "Seven")
+                address = window.removeprefix("address:")
+                moved.append(address)
+                if move:
+                    windows[address] = active
+
+        with mock.patch.object(quick, "desktop_command", desktop):
+            if move:
+                quick.cmd_remove("test")
+                self.assertEqual(quick.read_list()["apps"], [])
+            else:
+                with self.assertRaises(features.SettingsError):
+                    quick.cmd_remove("test")
+                self.assertEqual(self.apps.read_bytes(), before)
+        self.assertEqual(moved, ["0x1", "0x2"])
 
     def test_reload_failure_is_not_reported_as_success(self):
         failed = subprocess.CompletedProcess([], 1, "", "offline")

@@ -334,15 +334,37 @@ def hypr_eval(chunk):
     desktop_command(["eval", chunk])
 
 
-def release_hidden():
-    hypr_eval(HELPERS + """
+def release_hidden(app_name=None):
+    target = "special:quick-" + app_name if app_name else None
+
+    def selected(workspace):
+        name = workspace["name"]
+        return name == target if target else name.startswith("special:quick-")
+
+    def workspaces():
+        windows = json.loads(desktop_command(["clients", "-j"]).stdout)
+        if not isinstance(windows, list):
+            raise ValueError
+        return {window["address"]: window["workspace"] for window in windows}
+
+    try:
+        hidden = {address for address, ws in workspaces().items() if selected(ws)}
+        if not hidden:
+            return
+        desk = json.loads(desktop_command(["activeworkspace", "-j"]).stdout)["id"]
+        if type(desk) is not int or desk <= 0:
+            raise ValueError
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise features.SettingsError("Could not check the hidden windows. Try again.") from error
+    destination = lua_str(target) if target else "nil"
+    hypr_eval(HELPERS + f"local target = {destination}\n" + """
 local active = hl.get_active_window()
 local workspace = hl.get_active_workspace()
 if not workspace or not workspace.name then error("No active workspace") end
 keeping_cursor(function()
   for _, window in ipairs(hl.get_windows() or {}) do
     local name = window.workspace and window.workspace.name or ""
-    if name:sub(1, 14) == "special:quick-" then
+    if name == target or (not target and name:sub(1, 14) == "special:quick-") then
       hl.dispatch(hl.dsp.window.move({ window = "address:" .. window.address,
         workspace = workspace.name, follow = false }))
     end
@@ -352,6 +374,12 @@ keeping_cursor(function()
   end
 end)
 """)
+    try:
+        after = workspaces()
+        if any(selected(ws) for ws in after.values()) or any(after[address]["id"] != desk for address in hidden):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise features.SettingsError("Could not bring the hidden windows back. Your shortcuts are unchanged.") from error
 
 
 def mark_fired(name):
@@ -608,6 +636,7 @@ def cmd_remove(name):
     keep = [a for a in data["apps"] if a.get("name") != name]
     if len(keep) == len(data["apps"]):
         sys.exit(f"quick-app: no app called {name}")
+    release_hidden(name)
     data["apps"] = keep
     # Nothing has to be put back by hand: a reload rebuilds Hyprland's whole keymap, so the shortcut
     # this app displaced is simply there again.
