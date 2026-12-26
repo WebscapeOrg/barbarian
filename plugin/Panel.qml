@@ -1504,8 +1504,9 @@ Panel {
       cancelled = false
       motto++
       readRows()
-    } else if (dirty && !cancelled) {
-      apply()
+    } else {
+      deskError = ""
+      if (dirty && !cancelled) apply()
     }
   }
 

@@ -401,6 +401,18 @@ class PanelActions(unittest.TestCase):
           assert.equal(readProc.running, false)
         """)
 
+    def test_a_desk_message_is_shown_until_the_panel_that_showed_it_closes(self):
+        self.exercise("Panel.qml", "", """
+          let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag, motto = 0, readRows = () => {}
+          let confirmOpen, confirmAction, gestureState, changeDepth, undoNote, dirty, cancelled
+          let deskError = 'Could not move ws2.json.'
+          handle()
+          assert.equal(deskError, 'Could not move ws2.json.')
+          opened = false
+          handle()
+          assert.equal(deskError, '')
+        """, "onOpenedChanged:")
+
     def test_panel_shows_the_job_message_with_the_confirmed_mapping(self):
         self.exercise("Panel.qml", "renumbered", """
           let root = {}, result, reptilePanel = {remapDesks(mapping) { result = mapping }}
