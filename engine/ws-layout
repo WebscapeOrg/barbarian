@@ -572,6 +572,8 @@ def split_tree(rects):
     straight back off the geometry: find a vertical line no rectangle straddles (a column split),
     else a horizontal one (a row split), and recurse.
     """
+    if not rects:
+        return None
     if len(rects) == 1:
         return ["leaf", rects[0]]
 
@@ -1002,7 +1004,8 @@ def same_arrangement(live, steps, assigned):
     is left out of the comparison: the recorded windows only have to be arranged right among
     themselves."""
     mine = {c["address"] for c in assigned.values()}
-    if len(mine) != len(steps):
+    tiled = {c["address"] for c in live if not c.get("floating")}
+    if len(mine) != len(steps) or not mine.issubset(tiled):
         return False
     if not steps:
         return True
@@ -1010,7 +1013,7 @@ def same_arrangement(live, steps, assigned):
     # the geometry. The right windows are all here; leave them be rather than rebuild on a guess.
     if any(c.get("fullscreen") for c in live):
         return True
-    now = steps_from_tree(prune(split_tree(by_position(live)), lambda c: c["address"] in mine))
+    now = live_steps(live, assigned)
     # The identity, not the raw class: a summons app that left the shell keeps its place when
     # its recording holds the other era's class, or every calendar desk would rebuild at every
     # restore until Dave re-records it (the assign above already matched the eras).
@@ -1021,9 +1024,10 @@ def same_arrangement(live, steps, assigned):
 def live_steps(live, assigned):
     """The desk as it is now, as an opening order over the recorded windows only."""
     mine = {c["address"] for c in assigned.values()}
-    if not mine:
+    if not mine or not live:
         return []
-    return steps_from_tree(prune(split_tree(by_position(live)), lambda c: c["address"] in mine))
+    tree = prune(split_tree(by_position(live)), lambda c: c["address"] in mine)
+    return steps_from_tree(tree) if tree else []
 
 
 def addressable_leaf(node):
@@ -2297,7 +2301,7 @@ def reseat_locked(ws, klass):
     # The arranged-check reads the TILED tree only: a floating reopen is not part of it until
     # the walk seats it, and by_position of a floating window is not a desk shape.
     tiled_live = [c for c in live if not c.get("floating")]
-    if len(assigned) == len(steps) and same_arrangement(tiled_live, steps, assigned):
+    if not any(c.get("floating") for c in assigned.values()) and same_arrangement(tiled_live, steps, assigned):
         if size_gaps(tiled_live, steps, assigned):
             nudge_sizes(ws, steps, assigned)
             if focused_address and any(c["address"] == focused_address for c in on_ws(ws)):

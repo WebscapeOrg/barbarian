@@ -227,6 +227,9 @@ conflicts stay visible for editing and do not generate app bindings.
 Saving a new app with an occupied short name reports the collision
 and keeps the original shortcut and settings.
 
+If a recorded tile reopens floating, the automatic arrangement places it
+back in the tiled layout even when it is the only recorded window present.
+
 ## What's inside
 
 - **`plugin/`** — the Quickshell bar widget (`atlas.arrange`) and, as the same plugin's

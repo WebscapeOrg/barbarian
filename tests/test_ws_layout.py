@@ -897,6 +897,27 @@ class Reseat(unittest.TestCase):
         unfloats = [c for c in dispatched if "float" in c and "disable" in c]
         self.assertTrue(any("0x9" in c for c in unfloats))
 
+    def test_floating_reopen_with_no_recorded_tiles(self):
+        floater = dict(WindowIdentity.win("Draft", "0x9", "writer"), floating=True)
+        self.record["windows"] = [{**floater, "after": None, "side": None}]
+        for others in ([], [WindowIdentity.win("Guest", "0x2", "reader")]):
+            with self.subTest(others=others):
+                self.windows = others
+                with mock.patch.object(engine.time, "time", return_value=200):
+                    with mock.patch.object(engine.os.path, "getmtime", return_value=100):
+                        result, commands, opened = self.run_reseat("writer", floaters=[floater])
+                self.assertEqual((result, opened), (0, []))
+                self.assertFalse(any("close" in c for c in commands))
+                tiled = [c for c in commands if 'action = "disable"' in c]
+                self.assertIn("0x9", tiled[0])
+                self.assertEqual(len(tiled), 1 + len(others))
+
+    def test_empty_and_fully_pruned_trees_have_no_live_steps(self):
+        self.assertIsNone(engine.split_tree([]))
+        self.assertEqual(engine.live_steps([], {0: self.windows[0]}), [])
+        self.assertEqual(engine.live_steps(self.windows[1:], {0: self.windows[0]}), [])
+        self.assertFalse(engine.same_arrangement(self.windows[1:], [{"win": self.windows[0]}], {0: self.windows[0]}))
+
     def test_the_keyboard_focus_is_given_back_after_the_walk(self):
         # Calendar (0x3) is never a preselect anchor, so only give_focus_back() can end
         # with focus on it — an assertion the walk's own last focus cannot satisfy.
