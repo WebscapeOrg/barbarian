@@ -860,7 +860,7 @@ Panel {
       if (m) snaps[parseInt(m[1], 10)] = true
     }
     var list = []
-    try { list = JSON.parse(wsJson) } catch (e2) { return }
+    try { list = desksOnTheMove ? [] : JSON.parse(wsJson) } catch (e2) { return }
     list.sort(function(a, b) { return a.id - b.id })
     var pinned = list.filter(function(w) { return w.id >= 1 && w.ispersistent === true })
     var desks = pinned.length > 0 ? pinned
@@ -876,7 +876,7 @@ Panel {
     baseSlots = slots
     liveIds = list.map(function(w) { return w.id })
     deskMerges = ({})
-    canEditDesks = pinned.length === 0 || hookPresent === true
+    canEditDesks = !desksOnTheMove && (pinned.length === 0 || hookPresent === true)
     syncDeskSlots()
   }
 
@@ -1464,6 +1464,33 @@ Panel {
     else Quickshell.execDetached(["omarchy-shell", "shell", "summon", "atlas.arrange", "{}"])
   }
 
+  property bool desksOnTheMove: false
+  function readRows() {
+    if (readProc.running) return
+    desksOnTheMove = reptilePanel.renumbering
+    readProc.command = ["sh", "-c",
+      '"$1" --recover || exit 1; ' +
+      "cat \"$HOME/.config/omarchy/shell.json\"; echo ---BARHIDDEN---; cat \"$HOME/.config/omarchy/bar-hidden.json\" 2>/dev/null || echo '{}'; " +
+      "echo ---WS---; hyprctl workspaces -j 2>/dev/null; echo ---ACTIVE---; hyprctl activeworkspace -j 2>/dev/null; " +
+      "echo ---SNAPS---; ls \"$HOME/.config/omarchy/workspace-layout/snapshots\" 2>/dev/null; " +
+      "echo ---CANRENAME---; command -v \"$HOME/.local/bin/workspace-edit\" 2>/dev/null || true; " +
+      "echo ---BGS---; tn=\"$(cat \"$HOME/.local/state/omarchy/current/theme.name\" 2>/dev/null)\"; d=\"$(readlink -f \"$HOME/.local/state/omarchy/current/theme\")/backgrounds\"; h=\"$HOME/.config/omarchy/workspace-backgrounds/$tn/hidden-images\"; { find -L \"$HOME/.config/omarchy/backgrounds/$tn\" -maxdepth 1 -type f; find -L \"$d\" -maxdepth 1 -type f | awk -F/ -v h=\"$h\" 'BEGIN { while ((getline name < h) > 0) hidden[name] } !($NF in hidden)'; } 2>/dev/null | sort; " +
+      "echo ---COLORS---; cat \"$HOME/.local/state/omarchy/current/theme/colors.toml\" 2>/dev/null; " +
+      'echo ---PINS---; "$0" --pins; ' +
+      "echo ---HOOK---; ls -A \"$HOME/.config/omarchy/hooks/workspaces-renumbered\" \"$HOME/.config/omarchy/hooks/workspaces-renumbered.d\" 2>/dev/null; " +
+      "echo ---PLUGINS---; for d in \"$HOME/.config/omarchy/plugins\"/*/; do [ -f \"$d/manifest.json\" ] && basename \"$d\"; done; " +
+      'echo ---RETRY---; for d in "$HOME/.local/state/omarchy/barbarian-uninstall"/*/; do [ -d "$d" ] && basename "$d"; done; true', pickScript, applyScript]
+    readProc.running = true
+  }
+  function readAgainAfterOrder() {
+    if (!desksOnTheMove || reptilePanel.renumbering || readProc.running) return
+    if (opened && !dirty && !gestureState) readRows()
+  }
+  Connections {
+    target: reptilePanel
+    function onRenumberingChanged() { root.readAgainAfterOrder() }
+  }
+
   onOpenedChanged: {
     iconDrag.reset()
     deskDrag.reset()
@@ -1476,19 +1503,7 @@ Panel {
       dirty = false
       cancelled = false
       motto++
-      readProc.command = ["sh", "-c",
-        '"$1" --recover || exit 1; ' +
-        "cat \"$HOME/.config/omarchy/shell.json\"; echo ---BARHIDDEN---; cat \"$HOME/.config/omarchy/bar-hidden.json\" 2>/dev/null || echo '{}'; " +
-        "echo ---WS---; hyprctl workspaces -j 2>/dev/null; echo ---ACTIVE---; hyprctl activeworkspace -j 2>/dev/null; " +
-        "echo ---SNAPS---; ls \"$HOME/.config/omarchy/workspace-layout/snapshots\" 2>/dev/null; " +
-        "echo ---CANRENAME---; command -v \"$HOME/.local/bin/workspace-edit\" 2>/dev/null || true; " +
-        "echo ---BGS---; tn=\"$(cat \"$HOME/.local/state/omarchy/current/theme.name\" 2>/dev/null)\"; d=\"$(readlink -f \"$HOME/.local/state/omarchy/current/theme\")/backgrounds\"; h=\"$HOME/.config/omarchy/workspace-backgrounds/$tn/hidden-images\"; { find -L \"$HOME/.config/omarchy/backgrounds/$tn\" -maxdepth 1 -type f; find -L \"$d\" -maxdepth 1 -type f | awk -F/ -v h=\"$h\" 'BEGIN { while ((getline name < h) > 0) hidden[name] } !($NF in hidden)'; } 2>/dev/null | sort; " +
-        "echo ---COLORS---; cat \"$HOME/.local/state/omarchy/current/theme/colors.toml\" 2>/dev/null; " +
-        'echo ---PINS---; "$0" --pins; ' +
-        "echo ---HOOK---; ls -A \"$HOME/.config/omarchy/hooks/workspaces-renumbered\" \"$HOME/.config/omarchy/hooks/workspaces-renumbered.d\" 2>/dev/null; " +
-        "echo ---PLUGINS---; for d in \"$HOME/.config/omarchy/plugins\"/*/; do [ -f \"$d/manifest.json\" ] && basename \"$d\"; done; " +
-        'echo ---RETRY---; for d in "$HOME/.local/state/omarchy/barbarian-uninstall"/*/; do [ -d "$d" ] && basename "$d"; done; true', pickScript, applyScript]
-      readProc.running = true
+      readRows()
     } else if (dirty && !cancelled) {
       apply()
     }
@@ -1500,6 +1515,7 @@ Panel {
     stderr: StdioCollector { id: readError; waitForEnd: true }
     onExited: function(status) {
       root.loadRows(readOutput.text, status === 0 ? "" : readError.text)
+      Qt.callLater(root.readAgainAfterOrder)
     }
   }
 

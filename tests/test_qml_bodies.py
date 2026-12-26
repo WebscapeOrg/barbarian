@@ -342,10 +342,10 @@ class PanelActions(unittest.TestCase):
         """, "onExited: function(status)")
 
     def test_opening_either_panel_only_reads_the_desk_order(self):
-        self.exercise("Panel.qml", "", """
-          let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag
+        self.exercise("Panel.qml", "readRows", """
+          let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag, reptilePanel = {renumbering: false}
           let confirmOpen, confirmAction, gestureState, changeDepth, undoNote, dirty, cancelled, motto = 0
-          let readProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move'
+          let readProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move', desksOnTheMove
           handle()
           assert.ok(!readProc.command.includes('move'))
           assert.match(readProc.command[2], /hyprctl workspaces/)
@@ -370,6 +370,36 @@ class PanelActions(unittest.TestCase):
           assert.equal(reptilePanel.renumbering, false)
           assert.deepEqual(reptilePanel.dirtyList, [])
         """, "id: orderWait")
+
+    def test_a_panel_opened_during_a_new_order_lists_the_desks_when_it_has_ended(self):
+        self.exercise("Panel.qml", "readRows readAgainAfterOrder fillWorkspaces displayName", """
+          let opened = true, dirty = false, gestureState = null, desksOnTheMove = false
+          let reptilePanel = {renumbering: true}, readProc = {}, pickScript = 'pick', applyScript = 'bar'
+          let rows = ['old'], lmW = {clear: () => rows = [], append: row => rows.push(row.name)}
+          let baseSlots, liveIds, canEditDesks, deskMerges = {2: 1}, syncDeskSlots = () => {}
+          let list = names => fillWorkspaces(JSON.stringify(names.map((name, i) => ({id: i + 1, name}))), '{}', '', {}, true)
+          readRows()
+          list(['First', 'Second'])
+          assert.deepEqual(rows, [])
+          assert.deepEqual(deskMerges, {})
+          assert.equal(canEditDesks, false)
+          reptilePanel.renumbering = false
+          readAgainAfterOrder()
+          assert.equal(desksOnTheMove, true)
+          readProc.running = false
+          dirty = true
+          readAgainAfterOrder()
+          assert.equal(readProc.running, false)
+          dirty = false
+          readAgainAfterOrder()
+          assert.equal(readProc.running, true)
+          list(['Second', 'First'])
+          assert.deepEqual(rows, ['Second', 'First'])
+          assert.equal(canEditDesks, true)
+          readProc.running = false
+          readAgainAfterOrder()
+          assert.equal(readProc.running, false)
+        """)
 
     def test_panel_shows_the_job_message_with_the_confirmed_mapping(self):
         self.exercise("Panel.qml", "renumbered", """
