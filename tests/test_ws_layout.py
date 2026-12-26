@@ -1178,6 +1178,8 @@ class EqualColumns(unittest.TestCase):
         with mock.patch.object(engine, "sh", return_value=json.dumps(screens)), \
              mock.patch.object(engine, "option_numbers", return_value=[0]):
             self.assertEqual((engine.desk_geometry()["w"], engine.desk_geometry()["y"]), (1200, 26))
+        with mock.patch.object(engine, "sh", return_value=""), mock.patch.object(engine, "option_numbers", return_value=[0]):
+            self.assertEqual(engine.desk_geometry(7), engine.desk_geometry())
         with mock.patch.object(engine, "sh", side_effect=lambda *_: json.dumps(screens)), \
              mock.patch.object(engine, "option_numbers", return_value=[0]), \
              mock.patch.object(engine, "tiled_on", return_value=[WindowIdentity.win("Tile", "0x1", "editor")]), \

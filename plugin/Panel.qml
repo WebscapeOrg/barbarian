@@ -1494,6 +1494,7 @@ Panel {
     target: reptilePanel
     function onRenumberingChanged() { root.readAgainAfterOrder() }
   }
+  onGestureStateChanged: { Qt.callLater(readAgainAfterOrder) }
 
   onOpenedChanged: {
     iconDrag.reset()
@@ -1509,7 +1510,7 @@ Panel {
       motto++
       readRows()
     } else {
-      deskError = ""
+      if (!loadError) deskError = ""
       if (dirty && !cancelled) apply()
     }
   }

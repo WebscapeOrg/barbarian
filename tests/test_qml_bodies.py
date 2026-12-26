@@ -267,7 +267,7 @@ class PanelActions(unittest.TestCase):
 
     def test_drag_alone_applies_once_on_close_and_a_round_trip_preserves_dirty(self):
         self.exercise("Panel.qml", "beginGesture endGesture change stagedKey moveItem moveDesk", """
-          let opened = false, cancelled = false, canEditDesks = true, iconsOnly = false
+          let opened = false, cancelled = false, canEditDesks = true, iconsOnly = false, loadError = ''
           let iconDrag = {reset() {}}, deskDrag = iconDrag, keyCatcher = {Accessible: {announce() {}}}
           let Accessible = {}, confirmOpen, confirmAction, undoNote, wsEditing, cursor, curLane
           let rows = ['First','Second'], gestureState = null, changeDepth = 0, dirty = false
@@ -435,13 +435,41 @@ class PanelActions(unittest.TestCase):
         self.exercise("Panel.qml", "", """
           let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag, motto = 0, readRows = () => {}
           let confirmOpen, confirmAction, gestureState, changeDepth, undoNote, dirty, cancelled
-          let deskError = 'Could not move ws2.json.'
+          let loadError = 'Could not read the bar.', deskError = 'Could not move ws2.json.'
+          handle()
+          opened = false
+          handle()
+          assert.equal(deskError, 'Could not move ws2.json.')
+          opened = true
+          loadError = ''
           handle()
           assert.equal(deskError, 'Could not move ws2.json.')
           opened = false
           handle()
           assert.equal(deskError, '')
         """, "onOpenedChanged:")
+
+    def test_a_drag_that_outlasts_a_new_order_ends_with_the_desks_read_again(self):
+        self.exercise("Panel.qml", "readAgainAfterOrder endGesture", """
+          let opened = true, desksOnTheMove = true, reptilePanel = {renumbering: false}, readProc = {running: false}
+          let staged = 'before', gestureState = staged, dirty = false, changeDepth = 1, reads = 0, later = []
+          let captureStaged = () => staged, stagedKey = key => key, pushUndo = () => {}, readRows = () => reads++
+          let Qt = {callLater: next => later.push(next)}
+          readAgainAfterOrder()
+          assert.equal(reads, 0)
+          endGesture('Moved')
+          handle()
+          later.forEach(next => next())
+          assert.equal(reads, 1)
+          gestureState = 'before'
+          staged = 'after'
+          later = []
+          endGesture('Moved')
+          handle()
+          later.forEach(next => next())
+          assert.equal(dirty, true)
+          assert.equal(reads, 1)
+        """, "onGestureStateChanged:")
 
     def test_five_list_columns_are_as_wide_as_three(self):
         self.exercise("Panel.qml", "panelWidth", """

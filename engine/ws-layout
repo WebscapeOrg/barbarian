@@ -1844,7 +1844,7 @@ def desk_geometry(ws=None):
     blocks by the same share of their size.
     """
     screens = json.loads(sh("hyprctl monitors -j") or "[]") or [{}]
-    mon = next((screen for screen in screens if ws and screen["activeWorkspace"]["id"] == ws), screens[0])
+    mon = next((screen for screen in screens if ws and screen.get("activeWorkspace", {}).get("id") == ws), screens[0])
     scale = mon.get("scale") or 1
     res = mon.get("reserved") or [0, 0, 0, 0]
     ratio = option_numbers("layout:single_window_aspect_ratio")
