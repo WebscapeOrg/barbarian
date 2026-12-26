@@ -1831,7 +1831,7 @@ def css_sides(nums):
     return {"top": n[0], "right": n[1], "bottom": n[2], "left": n[3]}
 
 
-def desk_geometry():
+def desk_geometry(ws=None):
     """What Hyprland puts around a tiled window, read live so that `columns` and the panel follow
     the day Dave changes a value: the screen below the bar (`x`, `y` its top-left corner in
     monitor coordinates, `w`, `h` its size), the outer gap between its edge and the windows, the
@@ -1843,7 +1843,8 @@ def desk_geometry():
     the top. `rounding` is the corner radius windows are drawn with, so the panel can round its
     blocks by the same share of their size.
     """
-    mon = (json.loads(sh("hyprctl monitors -j") or "[]") or [{}])[0]
+    screens = json.loads(sh("hyprctl monitors -j") or "[]") or [{}]
+    mon = next((screen for screen in screens if ws and screen["activeWorkspace"]["id"] == ws), screens[0])
     scale = mon.get("scale") or 1
     res = mon.get("reserved") or [0, 0, 0, 0]
     ratio = option_numbers("layout:single_window_aspect_ratio")
@@ -1861,7 +1862,7 @@ def desk_geometry():
     }
 
 
-def usable_area():
+def usable_area(ws):
     """The rectangle a tiled window's content may occupy, and the distance between two windows'
     contents side by side — what `columns` lays out in.
 
@@ -1869,7 +1870,7 @@ def usable_area():
     when `gaps_out` is 10 — and why hard-coding 12 would drift the day Dave changes either value.
     Between two windows there are two borders and two inner gaps, hence 14 from `gaps_in` of 5.
     """
-    g = desk_geometry()
+    g = desk_geometry(ws)
     border = g["border"]
     return (int(g["x"] + g["out"]["left"] + border), int(g["y"] + g["out"]["top"] + border),
             int(g["x"] + g["w"] - g["out"]["right"] - border),
@@ -1890,12 +1891,12 @@ def columns(ws, want=None):
     if want and len(wins) != want:
         print(f"ws{ws}: {len(wins)} tiled windows, not {want} — arranging the {len(wins)} that are here")
     n = len(wins)
-    x0, y0, x1, y1, inner = usable_area()
-    each = (x1 - x0 - inner * (n - 1)) // n
     addresses = [c["address"] for c in wins]
     stand_on(ws)
     if active_ws() != ws:
         raise ValueError("Could not focus the desk.")
+    x0, y0, x1, y1, inner = usable_area(ws)
+    each = (x1 - x0 - inner * (n - 1)) // n
     try:
         for address in addresses:
             dispatch(f'hl.dsp.window.float({{ action = "enable", window = "address:{address}" }})')

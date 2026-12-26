@@ -1163,6 +1163,31 @@ class EqualColumns(unittest.TestCase):
                 self.assertEqual([w["size"][0] for w in self.windows[:-1]], [200] * count)
                 self.assertEqual([w["floating"] for w in self.windows], [False] * count + [True])
 
+    def test_columns_are_measured_on_the_screen_that_shows_the_desk(self):
+        screens = [{"name": "A", "width": 1200, "height": 800, "scale": 1, "reserved": [0, 26, 0, 0],
+                    "activeWorkspace": {"id": 1}},
+                   {"name": "B", "width": 3200, "height": 2000, "scale": 2, "reserved": [0, 0, 0, 0],
+                    "activeWorkspace": {"id": 2}}]
+        order = []
+
+        def stand_on(ws):
+            order.append(ws)
+            screens[1]["activeWorkspace"] = {"id": ws}
+
+        with mock.patch.object(engine, "sh", return_value=json.dumps(screens)), \
+             mock.patch.object(engine, "option_numbers", return_value=[0]):
+            self.assertEqual((engine.desk_geometry()["w"], engine.desk_geometry()["y"]), (1200, 26))
+        with mock.patch.object(engine, "sh", side_effect=lambda *_: json.dumps(screens)), \
+             mock.patch.object(engine, "option_numbers", return_value=[0]), \
+             mock.patch.object(engine, "tiled_on", return_value=[WindowIdentity.win("Tile", "0x1", "editor")]), \
+             mock.patch.object(engine, "stand_on", stand_on), \
+             mock.patch.object(engine, "active_ws", return_value=7), \
+             mock.patch.object(engine, "dispatch"), mock.patch.object(engine, "wait_until", return_value=True), \
+             contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(engine.columns(7), 0)
+        self.assertEqual(order, [7])
+        self.assertIn("1600px each", said.getvalue())
+
     def test_failed_placement_retiles_only_the_original_tiles(self):
         with mock.patch.object(engine, "card"), mock.patch.object(engine, "card_down"):
             self.assertEqual(self.arrange(3, True), 1)
