@@ -399,6 +399,23 @@ class PanelActions(unittest.TestCase):
         """, "readonly property var appOptions: {")
 
 
+    def test_quick_app_save_blocks_close_keys_and_marks_new_launchers(self):
+        self.exercise("Reptile.qml", "isReserved save", """
+          let chosen = true, editing = false, note = '', sent = [], run = args => sent.push(args)
+          let model = {reserved_keys: ['SUPER + W', 'SUPER + ALT + W']}
+          let hasCompleteShortcut = () => true
+          let draft = {name: 'notes', launch: 'notes', key: 'ALT + SUPER + w'}
+          save()
+          assert.equal(sent.length, 0)
+          draft.key = 'SUPER + N'
+          save()
+          assert.equal(JSON.parse(sent.pop()[1]).operation, 'create')
+          editing = true
+          save()
+          assert.equal(JSON.parse(sent.pop()[1]).operation, 'edit')
+        """)
+
+
 if __name__ == "__main__":
     if not NODE:
         print("test_qml_bodies: node not found — the QML body gate cannot run")

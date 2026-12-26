@@ -975,7 +975,7 @@ Panel {
     readonly property string fontFamily: root.fontFamily
     readonly property color line: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
 
-    property var model: ({ "apps": [], "reserved": "SUPER + W" })
+    property var model: ({ "apps": [], "reserved_keys": ["SUPER + W", "SUPER + ALT + W"] })
     property var closeChoices: ({})
     property string closeSaving: ""
     property string closeError: ""
@@ -1112,14 +1112,22 @@ Panel {
       note = "Editing " + app.label + " — change the shortcut, then save."
     }
 
+    function isReserved(shortcut) {
+      function normalized(chord) {
+        return String(chord).toUpperCase().split("+").map(part => part.trim()).sort().join("+")
+      }
+      return model.reserved_keys.some(chord => normalized(chord) === normalized(shortcut))
+    }
+
     function save() {
+      if (isReserved(draft.key)) { note = "Choose a shortcut that does not close windows."; return }
       if (!chosen || !draft.launch) { note = "Choose an installed app first."; return }
       if (!hasCompleteShortcut(draft.key)) { note = "Finish the shortcut by adding its key."; return }
       var d = draft
       if (!d.name) {
         d.name = String(d.label).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
       }
-      run(["set", JSON.stringify(d)])
+      run(["set", JSON.stringify(Object.assign({}, d, {operation: editing ? "edit" : "create"}))])
     }
 
     function remove(name) { openMenu = ""; run(["remove", name]) }
@@ -1308,8 +1316,10 @@ Panel {
               delete row.hide_on_close
               rows.push(row)
             }
-            if (JSON.stringify(rows) !== JSON.stringify(qa.model.apps))
-              qa.model = { "apps": rows, "reserved": data.reserved }
+            var reserved = data.reserved_keys || ["SUPER + W", "SUPER + ALT + W"]
+            if (JSON.stringify(rows) !== JSON.stringify(qa.model.apps)
+                || JSON.stringify(reserved) !== JSON.stringify(qa.model.reserved_keys))
+              qa.model = { "apps": rows, "reserved_keys": reserved }
             qa.closeChoices = choices
           } catch (e) { qa.note = "Could not read the app list." }
         } else {
@@ -1390,7 +1400,8 @@ Panel {
           if (qa.checkingConflict !== qa.draft.key) return
           try {
             var c = JSON.parse(text)
-            qa.note = c.conflict
+            qa.note = qa.isReserved(c.key) ? "This shortcut closes windows. Choose another."
+              : c.conflict
               ? c.label + " is currently " + c.conflict + ". Take it and it comes back if you free it."
               : ""
           } catch (e) { qa.note = "" }
@@ -1517,6 +1528,15 @@ Panel {
                 onClicked: qa.openMenu = (qa.openMenu === modelData.name ? "" : modelData.name)
               }
             }
+          }
+
+          Text {
+            visible: qa.isReserved(modelData.key)
+            width: parent.width
+            text: "This shortcut closes windows. Choose another."
+            wrapMode: Text.Wrap
+            color: qa.foreground
+            font.pixelSize: Style.font.caption
           }
 
           Toggle {
@@ -1780,7 +1800,7 @@ Panel {
             text: qa.busy ? "Saving…" : "Save app"
             selected: true
             focusable: true
-            enabled: qa.chosen && qa.shortcutComplete && !qa.busy && !listProc.running
+            enabled: qa.chosen && qa.shortcutComplete && !qa.isReserved(qa.draft.key) && !qa.busy && !listProc.running
             foreground: qa.foreground
             background: root.bar ? root.bar.background : Commons.Color.background
             accent: qa.accent

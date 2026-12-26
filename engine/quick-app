@@ -52,9 +52,9 @@ SELF = os.path.realpath(__file__)
 MODS = {"SHIFT": 1, "CTRL": 4, "ALT": 8, "SUPER": 64}
 HYPER = MODS["SHIFT"] | MODS["CTRL"] | MODS["ALT"] | MODS["SUPER"]  # Caps Lock, through keyd
 
-# SUPER+W is the hide key itself, so an app cannot have it: the app would take the key and there
-# would be no way left to hide anything.
 RESERVED = "SUPER + W"
+ALWAYS_CLOSE = "SUPER + ALT + W"
+RESERVED_KEYS = (RESERVED, ALWAYS_CLOSE)
 
 
 # ---------- the list ---------------------------------------------------------------------------
@@ -157,9 +157,16 @@ def live_binds():
     return binds
 
 
+def reserved_key(spec):
+    mask, key = parse_key(spec)
+    return (mask, key.upper()) in (parse_key(chord) for chord in RESERVED_KEYS)
+
+
 def conflict_for(spec, binds=None):
     """What that chord does right now — or "" if it is free. Our own bindings do not count."""
     mask, key = parse_key(spec)
+    if reserved_key(spec):
+        return "reserved for closing or hiding windows"
     desc = (binds if binds is not None else live_binds()).get((mask, key), "")
     return "" if desc.endswith("(quick app)") or desc.startswith("Close window") else desc
 
@@ -184,8 +191,8 @@ def validate(app, data, replacing=None):
     # A bare letter would swallow that letter everywhere. Function and media keys stand alone.
     if not mask and not re.fullmatch(r"(F\d+|XF86\w+|PRINT)", key, re.I):
         return f"{key} on its own would be typed into every window. Add a modifier."
-    if (mask, key) == parse_key(RESERVED):
-        return "SUPER + W is the key that hides these apps, so it cannot open one."
+    if reserved_key(app["key"]):
+        return f"{key_label(app['key'])} is reserved for closing or hiding windows."
 
     for other in data["apps"]:
         if other.get("name") == replacing:
@@ -236,7 +243,7 @@ def generate(reload=True, force_reload=False):
 
     for app in data["apps"] if enabled else []:
         key = app.get("key", "")
-        if not key:
+        if not key or reserved_key(key):
             continue
         cmd = f"{SELF} toggle {app['name']}"
         lines.append(f"pcall(hl.unbind, {lua_str(key)})")
@@ -251,8 +258,8 @@ def generate(reload=True, force_reload=False):
             f"pcall(hl.unbind, {lua_str(RESERVED)})",
             f"o.bind({lua_str(RESERVED)}, \"Close window (quick apps hide instead)\", "
             f"{lua_str(SELF + ' close-or-hide')})",
-            'pcall(hl.unbind, "SUPER + ALT + W")',
-            'o.bind("SUPER + ALT + W", "Close window, always (quick apps included)", '
+            f'pcall(hl.unbind, {lua_str(ALWAYS_CLOSE)})',
+            f'o.bind({lua_str(ALWAYS_CLOSE)}, "Close window, always (quick apps included)", '
             "hl.dsp.window.close())",
         ]
 
@@ -557,7 +564,7 @@ def cmd_list():
                          key_label=key_label(a.get("key", "")),
                          conflict=conflict_for(a.get("key", ""), binds),
                          fired=os.path.exists(os.path.join(FIRED_DIR, a["name"] + ".fired"))))
-    print(json.dumps({"apps": apps, "reserved": RESERVED}))
+    print(json.dumps({"apps": apps, "reserved": RESERVED, "reserved_keys": RESERVED_KEYS}))
 
 
 @features.synchronized
@@ -570,11 +577,16 @@ def cmd_set(raw):
         raise features.SettingsError("Choose one app to save.")
     data = read_list()
     name = str(app.get("name", "")).strip()
-    problem = validate(app, data, replacing=name)
+    operation = app.pop("operation", None)
+    existing = next((a for a in data["apps"] if a.get("name") == name), None)
+    same_launcher = existing and all(existing.get(k) == app.get(k) for k in ("launch", "match"))
+    if operation == "edit" and not same_launcher:
+        sys.exit("quick-app: this app changed. Reopen the list and try again.")
+    replacing = name if same_launcher and operation in (None, "edit") else None
+    problem = validate(app, data, replacing=replacing)
     if problem:
         sys.exit("quick-app: " + problem)
 
-    existing = next((a for a in data["apps"] if a.get("name") == name), None)
     app.setdefault("hide_on_close", existing["hide_on_close"] if existing else True)
     # What this key used to do is recorded when it is taken, so the panel can keep saying so long
     # after the displaced binding is gone from Hyprland and can no longer be looked up.

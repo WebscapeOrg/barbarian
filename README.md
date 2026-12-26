@@ -222,6 +222,11 @@ similarly named terminals distinct. Saving placeholders retains their choices.
 Quick apps compare window class prefixes literally and ignore case.
 The longest matching prefix decides how SUPER+W handles the window.
 
+SUPER+W and SUPER+ALT+W are reserved for window actions. Existing
+conflicts stay visible for editing and do not generate app bindings.
+Saving a new app with an occupied short name reports the collision
+and keeps the original shortcut and settings.
+
 ## What's inside
 
 - **`plugin/`** — the Quickshell bar widget (`atlas.arrange`) and, as the same plugin's

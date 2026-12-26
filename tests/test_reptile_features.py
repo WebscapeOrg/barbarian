@@ -213,6 +213,35 @@ class FeatureTest(unittest.TestCase):
         self.assertNotIn("close-or-hide", self.bindings.read_text())
         self.assertIn("Test app (quick app)", self.bindings.read_text())
 
+    def test_both_close_chords_are_blocked_and_existing_conflicts_are_visible(self):
+        for key in ("SUPER + W", "alt + super + w"):
+            with self.subTest(key=key):
+                app = {**self.app, "key": key}
+                self.assertTrue(quick.validate(app, {"apps": []}))
+                self.assertTrue(quick.conflict_for(key, {}))
+                self.apps.write_text(json.dumps({"apps": [app]}))
+                with mock.patch.object(quick, "live_binds", return_value={}), \
+                     mock.patch.object(quick, "DESKTOP_DIRS", []), contextlib.redirect_stdout(io.StringIO()) as output:
+                    quick.cmd_list()
+                data = json.loads(output.getvalue())
+                self.assertTrue(data["apps"][0]["conflict"])
+                self.assertIn("SUPER + ALT + W", data["reserved_keys"])
+                quick.generate(reload=False)
+                self.assertNotIn("toggle test", self.bindings.read_text())
+
+    def test_new_app_cannot_replace_another_launcher_with_the_same_name(self):
+        before = self.apps.read_bytes()
+        other = {**self.app, "launch": "second", "match": "second", "key": "SUPER + J"}
+        with mock.patch.object(quick, "desktop_command"), mock.patch.object(quick, "live_binds", return_value={}):
+            for request in (other, {**other, "operation": "create"}, {**self.app, "operation": "create"}):
+                with self.assertRaisesRegex(SystemExit, "already"):
+                    quick.cmd_set(json.dumps(request))
+                self.assertEqual(self.apps.read_bytes(), before)
+            quick.cmd_set(json.dumps({**self.app, "operation": "edit", "key": "SUPER + J"}))
+        saved = quick.read_list()["apps"][0]
+        self.assertEqual(saved["key"], "SUPER + J")
+        self.assertNotIn("operation", saved)
+
     def test_shortcut_edits_preserve_the_app_close_choice_and_new_apps_default_to_hide(self):
         self.apps.write_text(json.dumps({"hide_on_close": False, "apps": [self.app]}))
         updated = {**self.app, "key": "SUPER + period"}
