@@ -317,6 +317,36 @@ class PanelActions(unittest.TestCase):
             self.assertIn("4 passed", result.stdout)
 
 
+    def test_a_long_error_stays_inside_both_panels(self):
+        for name in ("Panel.qml", "Reptile.qml"):
+            source = (ROOT / "plugin" / name).read_text()
+            start = source.rindex("Text {", 0, source.index("id: errText"))
+            line = source[start:balanced(blank_strings_and_comments(source), source.index("{", start)) + 1]
+            line = line.replace("Style.font.caption", "12").replace("Commons.Color.urgent", '"red"')
+            with self.subTest(file=name), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / "tst_error.qml").write_text("""
+                    import QtQuick
+                    import QtTest
+                    Item {
+                      id: root
+                      width: 300; height: 300
+                      property string loadError: "Permission denied: '/home/example/" + "folder/".repeat(20) + "'"
+                      property string deskError: ""
+                      property string fontFamily: "monospace"
+                      property color urgent: "red"
+                      property var bar: null
+                      %s
+                      TestCase {
+                        when: windowShown
+                        function test_width() { verify(errText.contentWidth <= root.width, errText.contentWidth) }
+                      }
+                    }""" % line)
+                result = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", directory, "-o", "-,txt"],
+                                        env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "basic"},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("3 passed", result.stdout)
+
     def test_external_layout_edit_is_named_in_the_panel(self):
         with tempfile.TemporaryDirectory() as home:
             config = Path(home) / ".config/omarchy"

@@ -2154,6 +2154,7 @@ Panel {
               width: parent.width
               text: root.loadError
               textFormat: Text.PlainText
+              wrapMode: Text.Wrap
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               color: bar ? bar.urgent : Commons.Color.urgent
