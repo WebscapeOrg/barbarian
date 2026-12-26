@@ -447,6 +447,8 @@ def renumber_named(folder, pattern, moves, deletes, adds):
         old = int(found[1])
         if old in deletes or old in moves or old in adds or old in moves.values():
             changes[path] = None
+            if folder != LAYOUTS and old not in moves and not path.is_symlink():
+                changes[spare_path(path, "replaced-")] = content(path)
         if old not in moves:
             continue
         new = moves[old]

@@ -216,6 +216,15 @@ class Files(unittest.TestCase):
         self.apply(self.m.renumber_pins({3: 2}, {2: 1}, {}))
         self.assertEqual(self.pins("alpha"), {"ws1.png": "/images/a.png", "ws2.png": "/images/c.png"})
 
+    def test_an_image_placed_by_hand_stays_in_the_folder_when_its_desk_goes(self):
+        for name in ("ws2.png", "ws4.png"):
+            (self.bg / "beta" / name).write_text(f"picture {name}")
+        (self.bg / "beta" / "replaced-ws4.png").write_text("older picture")
+        self.apply(self.m.renumber_pins({2: 4}, {4: 1}, {}))
+        kept = {path.name: path.read_text() for path in (self.bg / "beta").iterdir() if not path.is_symlink()}
+        self.assertEqual(kept, {"ws4.png": "picture ws2.png", "replaced-ws4.png": "older picture",
+                                "replaced-1-ws4.png": "picture ws4.png"})
+
     def test_auto_image_travels_with_the_desk(self):
         new_of = {1: 1, 3: 2, 2: 3}
         self.apply(self.m.renumber_auto_index(new_of, {3: 2, 2: 3}, {}))
