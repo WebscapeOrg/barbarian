@@ -34,7 +34,8 @@ def setUpModule():
     unittest.addModuleCleanup(temporary.cleanup)
     directory = pathlib.Path(temporary.name)
     for module, key, path in [(engine.features, "SETTINGS_FILE", directory / "features.json"),
-                              (engine, "QUICK_APPS_FILE", str(directory / "quick-apps.json"))]:
+                              (engine, "QUICK_APPS_FILE", str(directory / "quick-apps.json")),
+                              (engine, "SNAP_DIR", str(directory / "snapshots"))]:
         patcher = mock.patch.object(module, key, path)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
