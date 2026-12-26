@@ -367,6 +367,30 @@ class PanelActions(unittest.TestCase):
         """)
 
 
+    def test_background_removal_uses_confirmed_pins_and_preserves_history_on_failure(self):
+        self.exercise("Panel.qml", "bgRemove applyBgRemove applyBgRestore", """
+          let path = 'picture', bgThemeList = [path], bgPicking = 1, bgPickingPin = 'stable'
+          let rows = [{num: 1, bgPin: 'stable'}, {num: 2, bgPin: 'other'}]
+          let lmW = {count: 2, get: i => rows[i], setProperty: (i,k,v) => rows[i][k] = v}
+          let done, command, history = [], userBgDir = 'personal', removeScript = 'remove', restoreBgScript = 'restore'
+          let runJob = (argv, callback) => {done = callback; command = argv}
+          let record = (label, undo, redo) => history.push({undo, redo})
+          bgRemove(path)
+          assert.deepEqual(bgThemeList, [path])
+          assert.equal(history.length, 0)
+          done('unpinned ws1\\n')
+          assert.equal(rows[0].bgPin, '')
+          assert.equal(rows[1].bgPin, 'other')
+          assert.equal(history.length, 1)
+          history[0].undo()
+          assert.deepEqual(command, ['restore',path,'1'])
+          assert.deepEqual(bgThemeList, [])
+          done('')
+          assert.deepEqual(bgThemeList, [path])
+          assert.equal(rows[0].bgPin, path)
+        """)
+
+
 if __name__ == "__main__":
     if not NODE:
         print("test_qml_bodies: node not found — the QML body gate cannot run")

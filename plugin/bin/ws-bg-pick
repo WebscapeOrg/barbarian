@@ -43,9 +43,13 @@ if [[ "$CHOICE" == solid:* ]]; then
   CHOICE="$f"
 fi
 
-rm -f "$PINDIR/ws$N".*
-if [ "$CHOICE" != "default" ]; then
-  SRC="$(realpath "$CHOICE")"
+restore=""
+if [[ "$CHOICE" == "$PINDIR/ws$N."* && "${CHOICE%/*}" == "$PINDIR" ]]; then
+  restore="$PINDIR/replaced-${CHOICE##*/}"
+  if [[ -f "$CHOICE" && ! -L "$CHOICE" ]]; then exit 0; fi
+  [[ -f "$restore" && ! -L "$restore" ]] || { echo "No saved pin for this desk." >&2; exit 1; }
+elif [ "$CHOICE" != "default" ]; then
+  SRC="$(realpath -s -- "$CHOICE")"
   [ -f "$SRC" ] || { echo "ws-bg-pick: no such image: $SRC" >&2; exit 1; }
   # ⚠️ NEVER PIN THROUGH ~/.local/state/omarchy/current/theme. Omarchy 4.5 made that a
   # generated directory that is rewritten whenever the theme changes, so a pin into it either
@@ -66,9 +70,29 @@ if [ "$CHOICE" != "default" ]; then
       ;;
   esac
   ext="${SRC##*.}"
-  ln -sf "$SRC" "$PINDIR/ws$N.$ext"
+  [[ "$ext" =~ ^[[:alnum:]]+$ ]] || ext=image
+  staged="$(mktemp -d "$PINDIR/.pin-XXXXXX")"
+  ln -s -- "$SRC" "$staged/pin"
 fi
+
+for pin in "$PINDIR/ws$N".*; do
+  if [[ -f "$pin" && ! -L "$pin" ]]; then
+    mv --backup=numbered -- "$pin" "$PINDIR/replaced-${pin##*/}"
+  fi
+done
+chosen=""
+if [ -n "$restore" ]; then
+  chosen="$CHOICE"
+  mv -fT -- "$restore" "$chosen"
+elif [ "$CHOICE" != "default" ]; then
+  chosen="$PINDIR/ws$N.$ext"
+  mv -fT -- "$staged/pin" "$chosen"
+  rmdir -- "$staged"
+fi
+for pin in "$PINDIR/ws$N".*; do
+  if [[ -L "$pin" && "$pin" != "$chosen" ]]; then unlink -- "$pin"; fi
+done
 
 active="$(hyprctl activeworkspace -j 2>/dev/null | grep -oP '"id":\s*\K[0-9]+' | head -1 || true)"
 [ "$active" = "$N" ] || exit 0
-[ -x "$WATCHER" ] && exec "$WATCHER" apply "$N"
+if [ -x "$WATCHER" ]; then exec "$WATCHER" apply "$N"; fi

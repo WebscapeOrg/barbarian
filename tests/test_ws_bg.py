@@ -7,8 +7,7 @@ wallpaper engine treats a theme image the × has hidden.
 Every run uses a throwaway HOME with a theme called "cat" and a copy of the engine in its
 workspace-backgrounds folder, where the scripts look for it. `omarchy-shell` and `hyprctl` are
 stubs that only write down that they were called, so no wallpaper on the real screen changes.
-Only a theme's own images are covered: trashing one of Dave's own goes through `gio trash`,
-which reaches outside the throwaway HOME.
+A local double stands in for the trash service.
 """
 import os
 import shutil
@@ -355,6 +354,62 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
         found = subprocess.run(["bash", "-c", "command -v omarchy-shell hyprctl"],
                                capture_output=True, text=True, env=self.env()).stdout.split()
         self.assertEqual(found, [str(self.bin / "omarchy-shell"), str(self.bin / "hyprctl")])
+
+    def test_regular_pin_survives_invalid_pick_auto_and_undo(self):
+        pin = self.pins / "ws2.png"
+        pin.write_bytes(b"personal")
+        (self.pins / "replaced-ws2.png").write_bytes(b"older")
+        result = subprocess.run([str(PICK), "2", str(self.tmp / "missing.png")],
+                                env=self.env(), capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(pin.read_bytes(), b"personal")
+        self.run_script(PICK, 2, "default")
+        self.assertFalse(pin.exists())
+        self.assertEqual((self.pins / "replaced-ws2.png.~1~").read_bytes(), b"older")
+        self.run_script(PICK, 2, pin)
+        self.assertEqual(pin.read_bytes(), b"personal")
+        self.assertFalse(pin.is_symlink())
+        choice = self.own_bg / "choice.png"
+        draw(choice)
+        self.run_script(PICK, 2, choice)
+        self.run_script(PICK, 2, pin)
+        self.assertFalse(pin.is_symlink())
+        self.assertEqual(pin.read_bytes(), b"personal")
+
+    def test_failed_trash_keeps_the_file_and_pins(self):
+        image = self.own_bg / "one.jpg"
+        draw(image)
+        self.pin(1, image)
+        self.stub("gio", "exit 1")
+        result = subprocess.run([str(REMOVE), str(image)], capture_output=True, env=self.env())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(image.is_file())
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(image)})
+
+    def test_trashing_an_addition_moves_the_link_and_never_its_target(self):
+        other = self.own_bg.parent / "other" / "two.jpg"
+        other.parent.mkdir()
+        draw(other)
+        entry = self.own_bg / "one.jpg"
+        entry.symlink_to(other)
+        self.pin(2, entry)
+        self.stub("gio", """case "$2" in
+  --) mv -- "$3" "$HOME/trash" ;;
+  --list) printf 'trash:///one.jpg\\t%s\\n' "$HOME/.config/omarchy/backgrounds/cat/one.jpg" ;;
+  --restore) mv -- "$HOME/trash" "$HOME/.config/omarchy/backgrounds/cat/one.jpg" ;;
+esac""")
+        result = self.run_script(REMOVE, entry)
+        self.assertTrue(other.is_file())
+        self.assertFalse(entry.is_symlink())
+        self.assertTrue((self.home / "trash").is_symlink())
+        self.assertIn("unpinned ws2", result.stdout)
+        self.assertEqual(self.pinned(), {})
+        self.run_script(RESTORE, entry, 2)
+        self.assertTrue(entry.is_symlink())
+        self.assertEqual(self.pinned(), {"ws2.jpg": str(entry)})
+        refused = subprocess.run([str(REMOVE), str(other)], env=self.env(), capture_output=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertTrue(other.exists())
 
     def test_hiding_a_theme_image_names_it_and_unpins_its_desks(self):
         self.pin(2, self.theme_bg / "2-b.jpg")

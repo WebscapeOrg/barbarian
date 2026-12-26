@@ -19,20 +19,22 @@ THEME="$(cat "$STATE/theme.name" 2>/dev/null)"
 THEMEBG="$(readlink -f "$STATE/theme")/backgrounds"
 HIDDEN="$HOME/.config/omarchy/workspace-backgrounds/$THEME/hidden-images"
 
-case "$(realpath -m -- "$IMG")" in
-  "$THEMEBG"/*)
+IMG="$(realpath -s -- "$IMG")"
+case "$(realpath -- "${IMG%/*}")" in
+  "$THEMEBG")
     if [ -f "$HIDDEN" ]; then
       grep -vxF -- "${IMG##*/}" "$HIDDEN" > "$HIDDEN.tmp" || true
       if [ -s "$HIDDEN.tmp" ]; then mv -f -- "$HIDDEN.tmp" "$HIDDEN"; else rm -f -- "$HIDDEN.tmp" "$HIDDEN"; fi
     fi
     ;;
-  *)
-    if [ ! -e "$IMG" ]; then
+  "$HOME/.config/omarchy/backgrounds/$THEME")
+    if [[ ! -e "$IMG" && ! -L "$IMG" ]]; then
       uri="$(gio trash --list 2>/dev/null | awk -F'\t' -v want="$IMG" '$2 == want { hit = $1 } END { print hit }')"
       [ -n "$uri" ] || { echo "ws-bg-restore: $IMG is not in the trash" >&2; exit 1; }
       gio trash --restore "$uri"
     fi
     ;;
+  *) echo "This image does not belong to the current theme." >&2; exit 1 ;;
 esac
 
 for n in "$@"; do

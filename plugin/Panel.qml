@@ -480,14 +480,22 @@ Panel {
 
   // A change that has already happened outside the panel, with the actions that reverse and
   // repeat it.
-  function record(label, undoFn, redoFn) {
-    pushUndo({ label: label, undo: undoFn, redo: redoFn })
+  function record(label, undoFn, redoFn, deferred) {
+    pushUndo({ label: label, undo: undoFn, redo: redoFn, deferred: deferred })
   }
 
   function undo() {
-    if (iconDrag.busy || deskDrag.busy || gestureState) return
+    if (iconDrag.busy || deskDrag.busy || gestureState || currentJob || jobs.length) return
     if (undoStack.length === 0) { say("Nothing to undo"); return }
     var entry = undoStack[undoStack.length - 1]
+    if (entry.deferred) {
+      entry.undo(function() {
+        undoStack = undoStack.filter(function(item) { return item !== entry })
+        redoStack = redoStack.concat([entry])
+        say("Undone: " + entry.label)
+      })
+      return
+    }
     undoStack = undoStack.slice(0, -1)
     if (entry.state) {
       var now = captureStaged()
@@ -501,9 +509,17 @@ Panel {
   }
 
   function redo() {
-    if (iconDrag.busy || deskDrag.busy || gestureState) return
+    if (iconDrag.busy || deskDrag.busy || gestureState || currentJob || jobs.length) return
     if (redoStack.length === 0) { say("Nothing to redo"); return }
     var entry = redoStack[redoStack.length - 1]
+    if (entry.deferred) {
+      entry.redo(function() {
+        redoStack = redoStack.filter(function(item) { return item !== entry })
+        undoStack = undoStack.concat([entry])
+        say("Redone: " + entry.label)
+      })
+      return
+    }
     redoStack = redoStack.slice(0, -1)
     if (entry.state) {
       var now = captureStaged()
@@ -1084,25 +1100,26 @@ Panel {
     bgPicking = n
   }
 
-  // Pin desk n's wallpaper (or "default" to unpin). ws-bg-pick moves the pin file and
-  // repaints immediately if n is the desk on screen; the row updates optimistically,
-  // and the picker view hands back to the columns.
   function bgPick(n, path) {
     var m = rowForWs(n)
     var before = m >= 0 ? lmW.get(m).bgPin : ""
     var name = m >= 0 ? lmW.get(m).name : "Desk " + n
-    applyPin(n, path)
+    applyPin(n, path, function() {
+      record("Background of " + name,
+        function(done) { applyPin(n, before || "default", done) },
+        function(done) { applyPin(n, path, done) }, true)
+    })
     bgPicking = -1
-    record("Background of " + name,
-      function() { applyPin(n, before === "" ? "default" : before) },
-      function() { applyPin(n, path) })
   }
 
-  function applyPin(n, path) {
-    runJob([pickScript, String(n), path])
-    var m = rowForWs(n)
-    if (m >= 0) lmW.setProperty(m, "bgPin", path === "default" ? "" : path)
-    bgPickingPin = path === "default" ? "" : path
+  function applyPin(n, path, done) {
+    runJob([pickScript, String(n), path], function() {
+      var m = rowForWs(n)
+      var choice = path === "default" ? "" : path
+      if (m >= 0) lmW.setProperty(m, "bgPin", choice)
+      if (bgPicking === n) bgPickingPin = choice
+      if (done) done()
+    })
   }
 
   // The + chip: the shell's own image grid over Pictures and Downloads (thumbnails, type to
@@ -1119,36 +1136,37 @@ Panel {
     Quickshell.execDetached(["sh", "-c", '"' + addScript + '" ' + n + " >/dev/null 2>&1"])
   }
 
-  // The × on an image tile (Dave, 2026-09-03: "Hover reveals an x in top right. And sets the
-  // background to auto"): the image leaves the theme — every desk pinned to it goes back to
-  // Auto, and one of Dave's own images goes to the trash while one of the theme's own is hidden
-  // (bin/ws-bg-remove; hiding since 2026-09-25). The strip and the rows are updated here at
-  // once, and the picker view stays open.
-  // Undo takes the file back out of the trash, or un-hides it, and pins it to the same desks again.
   function bgRemove(path) {
-    var desks = []
-    for (var i = 0; i < lmW.count; i++)
-      if (lmW.get(i).bgPin === path) desks.push(lmW.get(i).num)
-    applyBgRemove(path)
-    record(String(path).indexOf(userBgDir) === 0 ? "Remove a background image" : "Hide a background image",
-      function() { applyBgRestore(path, desks) },
-      function() { applyBgRemove(path) })
+    applyBgRemove(path, function(desks) {
+      record(String(path).indexOf(userBgDir) === 0 ? "Remove a background image" : "Hide a background image",
+        function(done) { applyBgRestore(path, desks, done) },
+        function(done) { applyBgRemove(path, done) }, true)
+    })
   }
 
-  function applyBgRemove(path) {
-    runJob([removeScript, path])
-    bgThemeList = bgThemeList.filter(function(p) { return p !== path })
-    for (var i = 0; i < lmW.count; i++)
-      if (lmW.get(i).bgPin === path) lmW.setProperty(i, "bgPin", "")
-    if (bgPickingPin === path) bgPickingPin = ""
+  function applyBgRemove(path, done) {
+    runJob([removeScript, path], function(output) {
+      var desks = []
+      for (var line of output.split("\n")) {
+        var match = /^unpinned ws(\d+)$/.exec(line)
+        if (match) desks.push(Number(match[1]))
+      }
+      bgThemeList = bgThemeList.filter(function(p) { return p !== path })
+      for (var i = 0; i < lmW.count; i++)
+        if (desks.indexOf(lmW.get(i).num) >= 0) lmW.setProperty(i, "bgPin", "")
+      if (desks.indexOf(bgPicking) >= 0) bgPickingPin = ""
+      if (done) done(desks)
+    })
   }
 
-  function applyBgRestore(path, desks) {
-    runJob([restoreBgScript, path].concat(desks.map(String)))
-    if (bgThemeList.indexOf(path) < 0) bgThemeList = bgThemeList.concat([path]).sort()
-    for (var i = 0; i < lmW.count; i++)
-      if (desks.indexOf(lmW.get(i).num) >= 0) lmW.setProperty(i, "bgPin", path)
-    if (bgPicking >= 0 && desks.indexOf(bgPicking) >= 0) bgPickingPin = path
+  function applyBgRestore(path, desks, done) {
+    runJob([restoreBgScript, path].concat(desks.map(String)), function() {
+      if (bgThemeList.indexOf(path) < 0) bgThemeList = bgThemeList.concat([path]).sort()
+      for (var i = 0; i < lmW.count; i++)
+        if (desks.indexOf(lmW.get(i).num) >= 0) lmW.setProperty(i, "bgPin", path)
+      if (desks.indexOf(bgPicking) >= 0) bgPickingPin = path
+      if (done) done()
+    })
   }
 
   function rowForWs(n) {
