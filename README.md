@@ -47,6 +47,11 @@ again completes an interrupted write under the writer lock. If another editor
 changed either file meanwhile, recovery stops and leaves the original and
 intended contents in `.bar-arrange-pending/plan` beside the layout files.
 
+When you uninstall a plugin, one detached job saves the bar changes before
+moving any folders to the trash. It checks the screen lock before each move.
+If the screen locks or the check fails, the notification names the remaining
+plugins. Reopen the panel and choose **Retry plugin removal** to review them.
+
 ## Adding, reordering and deleting desks
 
 **+ Add workspace** sits at the far end of the desks' row in icon view (the right end, or the left

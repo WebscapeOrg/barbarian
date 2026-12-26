@@ -416,6 +416,22 @@ class PanelActions(unittest.TestCase):
         """)
 
 
+    def test_folder_removal_and_layout_update_run_in_one_detached_job(self):
+        self.exercise("Panel.qml", "apply", """
+          let applyProc = {running: false}, applyScript = 'write', uninstallScript = 'remove'
+          let wsWidgetId = '', spacerDeletes = 1, laneOrder = () => [], desksChanged = () => false
+          let uninstalls = ['one.plugin','two.plugin'], jobs = []
+          let Quickshell = {execDetached: args => jobs.push(args)}
+          apply()
+          assert.equal(applyProc.running, false)
+          assert.deepEqual(jobs, [['remove','--apply','DEL:omarchy.spacer','DEL:one.plugin','DEL:two.plugin']])
+          uninstalls = []
+          apply()
+          assert.equal(applyProc.running, true)
+          assert.equal(jobs.length, 1)
+        """)
+
+
 if __name__ == "__main__":
     if not NODE:
         print("test_qml_bodies: node not found — the QML body gate cannot run")

@@ -227,6 +227,7 @@ Panel {
   // Plugins staged for uninstall this session, by id — the apply script takes their
   // entries out (DEL:<id>) and bin/plugin-uninstall trashes their folders.
   property var uninstalls: []
+  property var retryUninstalls: []
   // Solid-colour choices for the picker: black plus the current theme's palette.
   property var bgSolids: []
 
@@ -1271,12 +1272,14 @@ Panel {
       // Installed plugins: the ids with a manifest under ~/.config/omarchy/plugins, one
       // per line from the read pass — those tiles alone are offered an Uninstall.
       var installed = {}
-      var il = String(tail7[1] || "").split("\n")
+      var plugins = String(tail7[1] || "").split("---RETRY---")
+      var il = plugins[0].split("\n")
       for (var ii = 0; ii < il.length; ii++) {
         var pid = il[ii].trim()
         if (pid !== "") installed[pid] = true
       }
       pluginIds = installed
+      retryUninstalls = String(plugins[1] || "").split("\n").filter(id => installed[id] === true)
       fillWorkspaces(tail[0] || "[]", tail2[0] || "{}", tail3[0] || "", pins,
                      String(tail7[0] || "").trim() !== "")
     } catch (e) {
@@ -1388,6 +1391,11 @@ Panel {
         + (mode === "1" ? "left" : mode === "2" ? "center" : "right"))
     for (i = 0; i < spacerDeletes; i++) argv.push("DEL:omarchy.spacer")
     for (var ui = 0; ui < uninstalls.length; ui++) argv.push("DEL:" + uninstalls[ui])
+    if (uninstalls.length > 0) {
+      Quickshell.execDetached([uninstallScript, "--apply"].concat(argv.slice(1)))
+      if (desksChanged()) renumberDesks()
+      return
+    }
     // ⚠️ A REFUSED WRITE IS SAID ALOUD (2026-11-03). bar-arrange-apply refuses, changing
     // nothing, when the panel names an entry the files no longer hold, e.g. a plugin's own
     // uninstall took it out while the panel was open. The panel has closed by then, so a
@@ -1399,15 +1407,6 @@ Panel {
       + '\n\n$(printf "%s\\n" "$err" | tail -n 1 | sed "s/^bar-arrange-apply: //")"; exit "$status"; }'
     ].concat(argv)
     applyProc.running = true
-    // The uninstalled plugins' folders leave detached as ONE process for the whole batch,
-    // outliving the panel: every trash reloads the whole shell, so the script clears them
-    // one at a time, only after the layout write above has landed, and never restarts the
-    // shell itself — it leaves the restart-owed stamp for install.sh's next run (a restart
-    // racing the reload crashed the shell once, and four racing left four bars on screen;
-    // see the script's header).
-    if (uninstalls.length > 0)
-      Quickshell.execDetached(["sh", "-c", 'exec "$0" "$@" >/dev/null 2>&1',
-                               uninstallScript].concat(uninstalls))
     if (desksChanged()) renumberDesks()
   }
 
@@ -1482,7 +1481,8 @@ Panel {
         "echo ---COLORS---; cat \"$HOME/.local/state/omarchy/current/theme/colors.toml\" 2>/dev/null; " +
         'echo ---PINS---; "$0" --pins; ' +
         "echo ---HOOK---; ls -A \"$HOME/.config/omarchy/hooks/workspaces-renumbered\" \"$HOME/.config/omarchy/hooks/workspaces-renumbered.d\" 2>/dev/null; " +
-        "echo ---PLUGINS---; for d in \"$HOME/.config/omarchy/plugins\"/*/; do [ -f \"$d/manifest.json\" ] && basename \"$d\"; done; true", pickScript, applyScript]
+        "echo ---PLUGINS---; for d in \"$HOME/.config/omarchy/plugins\"/*/; do [ -f \"$d/manifest.json\" ] && basename \"$d\"; done; " +
+        'echo ---RETRY---; for d in "$HOME/.local/state/omarchy/barbarian-uninstall"/*/; do [ -d "$d" ] && basename "$d"; done; true', pickScript, applyScript]
       readProc.running = true
     } else if (dirty && !cancelled) {
       apply()
@@ -2919,6 +2919,22 @@ Panel {
             font.pixelSize: Style.font.caption
             color: root.urgent
           }
+        }
+
+        Button {
+          visible: root.retryUninstalls.length > 0 && root.bgPicking < 0
+          anchors.horizontalCenter: parent.horizontalCenter
+          text: "Retry plugin removal"
+          bordered: true
+          foreground: root.foreground
+          background: bar ? bar.background : Commons.Color.background
+          accent: root.accent
+          fontFamily: root.fontFamily
+          fontSize: Style.font.body
+          onClicked: root.openConfirm("Move " + root.retryUninstalls.join(", ") + " to the trash?", function() {
+            Quickshell.execDetached([root.uninstallScript].concat(root.retryUninstalls))
+            root.retryUninstalls = []
+          }, "Uninstall")
         }
 
         Row {

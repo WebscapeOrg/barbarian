@@ -169,6 +169,58 @@ class Uninstall(unittest.TestCase):
         self.assertTrue((self.plugins / "atlas.arrange" / "manifest.json").exists())
 
 
+    def test_wait_counts_five_polls_per_second(self):
+        (self.plugins.parent / "shell.json").write_text('{"plugins":[{"id":"some.plug"}]}')
+        self.stub("sleep", "exit 0")
+        result = self.run_script("some.plug", BARBARIAN_UNINSTALL_WAIT="2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls.read_text().splitlines().count("sleep 0.2"), 10)
+        self.assertTrue((self.plugins / "some.plug").is_dir())
+
+    def test_lock_between_folders_stops_the_batch_and_retry_finishes_it(self):
+        self.stub("omarchy-shell", """
+if [ -d "$HOME/.config/omarchy/plugins/some.plug" ]; then
+    echo '{"sessionLocked":false}'
+else
+    echo '{"sessionLocked":true}'
+fi""")
+        result = self.run_script("some.plug", "other.plug")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.plugins / "some.plug").exists())
+        self.assertTrue((self.plugins / "other.plug").exists())
+        self.assertTrue((self.home / ".local/state/omarchy/barbarian-restart-owed").exists())
+        self.assertIn("other.plug", self.calls.read_text())
+        pending = self.home / ".local/state/omarchy/barbarian-uninstall/other.plug"
+        self.assertTrue(pending.is_dir())
+        self.stub("omarchy-shell", """echo '{"sessionLocked":false}'""")
+        self.assertEqual(self.run_script("other.plug").returncode, 0)
+        self.assertFalse((self.plugins / "other.plug").exists())
+        self.assertFalse(pending.exists())
+
+    def test_uncertain_lock_after_settle_keeps_the_folder(self):
+        self.stub("sleep", 'touch "$HOME/settled"')
+        self.stub("omarchy-shell", """
+echo '{"sessionLocked":false}'
+if [ -e "$HOME/settled" ]; then exit 1; fi""")
+        result = self.run_script("some.plug")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.plugins / "some.plug").is_dir())
+        self.assertIn("some.plug", self.calls.read_text())
+
+    def test_detached_batch_requires_a_successful_layout_write(self):
+        layout = self.plugins.parent / "shell.json"
+        layout.write_text('{"bar":{"layout":{"right":[{"id":"some.plug"}]}}}')
+        result = self.run_script("--apply", "R:absent", "DEL:some.plug")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("absent", self.calls.read_text())
+        self.assertTrue((self.plugins / "some.plug").is_dir())
+        self.assertIn("some.plug", layout.read_text())
+        result = self.run_script("--apply", "DEL:some.plug")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("some.plug", layout.read_text())
+        self.assertFalse((self.plugins / "some.plug").exists())
+
+
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
     unittest.main()

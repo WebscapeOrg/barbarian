@@ -3,11 +3,7 @@
 # on an item and if it is an installed plugin, be able to select Uninstall").
 #
 # Takes the named plugins' folders out of ~/.config/omarchy/plugins by moving them to the trash
-# (gio trash — the theme grid's rule: destructive things stay reversible), ONE AT A TIME. The
-# panel calls this DETACHED, ONCE for the whole batch, as it closes: bar-arrange-apply has
-# already taken the widgets' entries out of shell.json and the hidden sidecar (its DEL:<id>
-# directives), so this script never touches either file — it only clears the folders.
-#
+# (gio trash — the theme grid's rule: destructive things stay reversible), ONE AT A TIME.
 # ⚠️ ONE PROCESS FOR THE WHOLE BATCH, NEVER ONE PER PLUGIN. Four parallel copies once trashed
 #    four folders in the same second and each restarted the shell, and the four concurrent
 #    omarchy-restart-shell loops left FOUR live shells on the bar (2026-09-28). The batch runs
@@ -60,17 +56,24 @@ SETTLE="${BARBARIAN_UNINSTALL_SETTLE:-2}"
 
 notify() { omarchy-notification-send "$1" "$2" >/dev/null 2>&1 || true; }
 
-# install.sh's reading, in three lines fewer: no shell running means nothing to crash.
-session_locked() {
-  pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1 || return 1
-  local status
-  status="$(omarchy-shell lock status 2>/dev/null)"
-  case "$status" in
-    *'"sessionLocked":true'*)  return 0 ;;
-    *'"pending":true'*)        return 0 ;;
-    *'"sessionLocked":false'*) return 1 ;;
+session_unlocked() {
+  local probe="${XDG_BIN_HOME:-$HOME/.local/bin}/desktop-lock-state" status
+  if [ -x "$probe" ]; then
+    status="$("$probe" 2>/dev/null)" && [ "$status" = unlocked ]
+    return
+  fi
+  pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1
+  case $? in
+    1) return 0 ;;
+    0) ;;
+    *) return 1 ;;
   esac
-  [ "$(omarchy-shell lock isLocked 2>/dev/null)" != "false" ]
+  status="$(omarchy-shell lock status 2>/dev/null)" || return 1
+  python3 -c '
+import json, sys
+status = json.loads(sys.argv[1])
+sys.exit(0 if status.get("sessionLocked") is False and status.get("pending", False) is False else 1)
+' "$status" 2>/dev/null
 }
 
 renumbering() {
@@ -83,75 +86,92 @@ any_listed_in_bar() {
   local id file
   for id in "${ids[@]}"; do
     for file in "$HOME/.config/omarchy/shell.json" "$HOME/.config/omarchy/bar-hidden.json"; do
-      grep -qF -- "\"$id\"" "$file" 2>/dev/null && return 0
+      [ -e "$file" ] || continue
+      grep -qF -- "\"$id\"" "$file"
+      [ "$?" = 1 ] || return 0
     done
   done
   return 1
 }
 
+reject() {
+  notify "Could not uninstall plugins" "$1"
+  echo "plugin-uninstall: $1" >&2
+  exit 1
+}
+
+layout=()
+if [ "${1:-}" = --apply ]; then
+  shift
+  layout=("$@")
+  set --
+  for directive in "${layout[@]}"; do
+    case "$directive" in
+      DEL:omarchy.spacer) ;;
+      DEL:*) set -- "$@" "${directive#DEL:}" ;;
+    esac
+  done
+fi
+
 ids=()
 for arg in "$@"; do
   case "$arg" in
-    */|*/*|.|..)
-      echo "plugin-uninstall: name plugins by id, not '$arg'" >&2; exit 1 ;;
+    ''|*/|*/*|.|..)
+      reject "Invalid plugin id '$arg'." ;;
     "$SELF_ID")
-      echo "plugin-uninstall: Barbarian cannot uninstall itself" >&2; exit 1 ;;
+      reject "Barbarian cannot uninstall itself." ;;
   esac
   [ -f "$HOME/.config/omarchy/plugins/$arg/manifest.json" ] || {
-    echo "plugin-uninstall: '$arg' is not an installed plugin" >&2; exit 1; }
+    reject "'$arg' is not an installed plugin."; }
   ids+=("$arg")
 done
 [ "${#ids[@]}" -gt 0 ] || { echo "plugin-uninstall: name a plugin by its id" >&2; exit 1; }
 
+if [ "${#layout[@]}" -gt 0 ]; then
+  error="$("$(dirname "$0")/bar-arrange-apply" "${layout[@]}" 2>&1)" ||
+    reject "Could not update the bar. ${ids[*]} remain installed. $error"
+fi
+
+pending="$HOME/.local/state/omarchy/barbarian-uninstall"
+remaining=("${ids[@]}")
+hold() {
+  local name
+  for name in "${remaining[@]}"; do
+    mkdir -p -- "$pending/$name" || reject "$1 Could not record a retry for ${remaining[*]}."
+  done
+  reject "$1 ${remaining[*]} remain installed. Open the panel to retry removal."
+}
+
 waited=0
-while renumbering && [ "$waited" -lt 60 ]; do
+while renumbering; do
+  [ "$waited" -lt 60 ] || hold "Desks are still moving."
   sleep 2
   waited=$((waited + 2))
 done
 
-if session_locked; then
-  notify "Uninstall held back" "The screen locked — the plugins are still installed. Try again from the panel."
-  echo "plugin-uninstall: the screen is locked; nothing was touched" >&2
-  exit 1
-fi
-
-# The apply pass removes every entry from both files; only when that has landed do the folders
-# go, so the shell never reloads against a layout that still names a plugin that is gone.
-waited=0
-while any_listed_in_bar && [ "$waited" -lt "$ENTRY_WAIT" ]; do
+polls=0
+while any_listed_in_bar; do
+  [ "$polls" -lt "$((ENTRY_WAIT * 5))" ] || hold "The bar still lists a plugin."
   sleep 0.2
-  waited=$((waited + 1))
+  polls=$((polls + 1))
 done
-if any_listed_in_bar; then
-  notify "Uninstall held back" "The layout write did not land — the plugins' folders are kept."
-  echo "plugin-uninstall: a plugin is still in the bar layout; nothing was touched" >&2
-  exit 1
-fi
-sleep "$SETTLE"
 
-trashed=()
 for id in "${ids[@]}"; do
-  gio trash -- "$HOME/.config/omarchy/plugins/$id" 2>/dev/null || {
-    echo "plugin-uninstall: could not move $id to the trash" >&2
-    [ "${#trashed[@]}" -gt 0 ] \
-      && notify "Plugin uninstalled" "${trashed[*]} are in the trash, if you want them back."
-    exit 1
-  }
-  trashed+=("$id")
-  # Every trash rebuilds the shell's QML root; the next folder waits for that to finish.
   sleep "$SETTLE"
+  renumbering && hold "Desks are still moving."
+  any_listed_in_bar && hold "The bar still lists a plugin."
+  session_unlocked || hold "Could not confirm the screen is unlocked."
+  gio trash -- "$HOME/.config/omarchy/plugins/$id" || hold "Could not move $id to the trash."
+  remaining=("${remaining[@]:1}")
+  if [ -d "$pending/$id" ]; then rmdir -- "$pending/$id"; fi
+  if pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$RESTART_STAMP")"
+    [ -f "$RESTART_STAMP" ] || : > "$RESTART_STAMP"
+  fi
 done
 
 if [ "${#ids[@]}" -eq 1 ]; then
   notify "Plugin uninstalled" "${ids[0]} is in the trash, if you want it back."
 else
   notify "Plugin uninstalled" "${ids[*]} are in the trash, if you want them back."
-fi
-
-# The restart is owed, not done here (see the header): install.sh's next run does it, alone
-# and busy-checked. Nothing running means nothing to restart — the next shell to start reads
-# the folder as it is.
-if pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1; then
-  mkdir -p "$(dirname "$RESTART_STAMP")"
-  [ -f "$RESTART_STAMP" ] || : > "$RESTART_STAMP"   # never over a "stopped" (see install.sh)
 fi
