@@ -1395,7 +1395,7 @@ Panel {
     applyProc.command = ["sh", "-c",
       'err=$("$0" "$@" 2>&1 >/dev/null) || { status=$?; notify-send -u critical'
       + ' "Barbarian did not save your bar changes"'
-      + ' "Your bar is as it was. Open the panel again and redo the change.'
+      + ' "Open the panel again to check the layout.'
       + '\n\n$(printf "%s\\n" "$err" | tail -n 1 | sed "s/^bar-arrange-apply: //")"; exit "$status"; }'
     ].concat(argv)
     applyProc.running = true
@@ -1473,6 +1473,7 @@ Panel {
       cancelled = false
       motto++
       readProc.command = ["sh", "-c",
+        '"$1" --recover || exit 1; ' +
         "cat \"$HOME/.config/omarchy/shell.json\"; echo ---BARHIDDEN---; cat \"$HOME/.config/omarchy/bar-hidden.json\" 2>/dev/null || echo '{}'; " +
         "echo ---WS---; hyprctl workspaces -j 2>/dev/null; echo ---ACTIVE---; hyprctl activeworkspace -j 2>/dev/null; " +
         "echo ---SNAPS---; ls \"$HOME/.config/omarchy/workspace-layout/snapshots\" 2>/dev/null; " +
@@ -1481,7 +1482,7 @@ Panel {
         "echo ---COLORS---; cat \"$HOME/.local/state/omarchy/current/theme/colors.toml\" 2>/dev/null; " +
         'echo ---PINS---; "$0" --pins; ' +
         "echo ---HOOK---; ls -A \"$HOME/.config/omarchy/hooks/workspaces-renumbered\" \"$HOME/.config/omarchy/hooks/workspaces-renumbered.d\" 2>/dev/null; " +
-        "echo ---PLUGINS---; for d in \"$HOME/.config/omarchy/plugins\"/*/; do [ -f \"$d/manifest.json\" ] && basename \"$d\"; done; true", pickScript]
+        "echo ---PLUGINS---; for d in \"$HOME/.config/omarchy/plugins\"/*/; do [ -f \"$d/manifest.json\" ] && basename \"$d\"; done; true", pickScript, applyScript]
       readProc.running = true
     } else if (dirty && !cancelled) {
       apply()

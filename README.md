@@ -40,6 +40,13 @@ carry, `J`/`K` throw, `x` hides a widget or deletes a desk. The choice is rememb
 Closing the panel saves a list drag even when that was the only change.
 Dragging back to the original position leaves earlier changes and Undo alone.
 
+The bar writer stages and flushes the visible and hidden layouts together.
+It saves hidden settings before replacing the visible layout. A failed
+replacement restores the originals when possible. Opening the panel or saving
+again completes an interrupted write under the writer lock. If another editor
+changed either file meanwhile, recovery stops and leaves the original and
+intended contents in `.bar-arrange-pending/plan` beside the layout files.
+
 ## Adding, reordering and deleting desks
 
 **+ Add workspace** sits at the far end of the desks' row in icon view (the right end, or the left

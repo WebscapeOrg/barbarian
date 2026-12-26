@@ -39,6 +39,7 @@ flock 9
 # lock stays held on fd 9.
 exec python3 - "$@" <<'PY'
 import json, os, sys, tempfile
+from pathlib import Path
 
 path = os.path.expanduser("~/.config/omarchy/shell.json")
 side = os.path.expanduser("~/.config/omarchy/bar-hidden.json")
@@ -48,6 +49,89 @@ repair_hidden = sys.argv[1:] in (["--repair-hidden"], ["--repair-hidden", "--che
 repair_check = sys.argv[1:] == ["--repair-hidden", "--check"]
 if "--repair-hidden" in sys.argv[1:] and not repair_hidden:
     sys.exit("bar-arrange-apply: --repair-hidden can only be combined with --check")
+
+directory = Path(path).parent
+pending = directory / ".bar-arrange-pending"
+targets = (Path(side), Path(path))
+
+def sync_directory(folder):
+    descriptor = os.open(folder, os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+def write_file(file, text):
+    with file.open("x", encoding="utf-8") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+def contents(file):
+    try:
+        return file.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return None
+
+def finish(plan, version, scratch):
+    current = [contents(file) for file in targets]
+    for file, value, options in zip(targets, current, plan, strict=True):
+        if value not in options:
+            raise ValueError(f"{file.name} changed outside the panel")
+    for file, value, options in zip(targets, current, plan, strict=True):
+        desired = options[version]
+        if desired == value:
+            continue
+        if desired is None:
+            file.unlink()
+            continue
+        staged = pending / file.name
+        if version == 0 or not staged.exists():
+            staged = scratch / file.name
+            write_file(staged, desired)
+        os.replace(staged, file)
+    sync_directory(directory)
+    pending.rename(scratch / "finished")
+    sync_directory(directory)
+
+def save_layout(hidden, bar):
+    with tempfile.TemporaryDirectory(dir=directory) as folder:
+        scratch = Path(folder)
+        staged = scratch / "staged"
+        staged.mkdir()
+        plan = []
+        for file, layout_data in zip(targets, (hidden, bar)):
+            before = contents(file)
+            after = before if layout_data is None else json.dumps(layout_data, indent=2) + "\n"
+            plan.append([before, after])
+            if before != after:
+                write_file(staged / file.name, after)
+        write_file(staged / "plan", json.dumps(plan))
+        sync_directory(staged)
+        staged.rename(pending)
+        sync_directory(directory)
+        try:
+            finish(plan, 1, scratch)
+        except (OSError, ValueError) as error:
+            if not pending.exists():
+                sys.exit(f"bar-arrange-apply: layout replaced but could not confirm durability ({error})")
+            try:
+                finish(plan, 0, scratch)
+            except (OSError, ValueError) as failure:
+                sys.exit(f"bar-arrange-apply: layout may be incomplete, recovery failed ({failure})")
+            sys.exit(f"bar-arrange-apply: original layout restored ({error})")
+
+if pending.exists():
+    if repair_check:
+        sys.exit(10)
+    try:
+        with tempfile.TemporaryDirectory(dir=directory) as folder:
+            finish(json.loads((pending / "plan").read_text()), 1, Path(folder))
+    except (OSError, ValueError, TypeError, IndexError) as error:
+        sys.exit(f"bar-arrange-apply: layout recovery failed ({error})")
+if sys.argv[1:] == ["--recover"]:
+    sys.exit(0)
 
 want = []  # (lane, id, hidden)
 ws_id = ws_place = None
@@ -291,18 +375,5 @@ for ln in LANES:
            and not any(row["entry"] is d for d in deleted):
             parked[ln].append({"index": row.get("index", 0), "entry": row["entry"]})
 
-def write(p, obj):
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix="." + os.path.basename(p) + ".")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(obj, f, indent=2)
-            f.write("\n")
-        os.replace(tmp, p)
-    except BaseException:
-        os.unlink(tmp)
-        raise
-
-write(path, data)
-if not repair_hidden:
-    write(side, {KEYS[ln]: parked[ln] for ln in LANES})
+save_layout(None if repair_hidden else {KEYS[ln]: parked[ln] for ln in LANES}, data)
 PY

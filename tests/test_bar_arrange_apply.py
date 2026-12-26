@@ -147,6 +147,56 @@ class Apply(unittest.TestCase):
     def parked(self):
         return json.loads(self.hidden.read_text())
 
+    def interrupt_layout(self, action):
+        (self.home / "sitecustomize.py").write_text("""
+import os
+replace = os.replace
+count = 0
+
+def interrupt(source, target):
+    global count
+    if os.path.basename(target) in ("bar-hidden.json", "shell.json"):
+        count += 1
+        if count == 2:
+            if os.environ["TEST_FAILURE"] == "stop":
+                os._exit(73)
+            raise OSError("replacement failed")
+    replace(source, target)
+
+os.replace = interrupt
+""")
+        return subprocess.run([str(SCRIPT), "R:omarchy.clock:hidden"], capture_output=True, text=True,
+                              env={**os.environ, "HOME": str(self.home), "PYTHONPATH": str(self.home),
+                                   "TEST_FAILURE": action})
+
+    def test_interrupted_hide_keeps_settings_and_recovers_before_next_read(self):
+        entry = self.layout()["right"][0]
+        result = self.interrupt_layout("stop")
+        self.assertEqual(result.returncode, 73)
+        current = self.layout()["right"] + [row["entry"] for row in self.parked()["right"]]
+        self.assertIn(entry, current)
+        result = self.run_apply("--recover")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(entry, self.layout()["right"])
+        self.assertEqual(self.parked()["right"], [{"entry": entry, "index": 0}])
+        self.assertEqual(self.run_apply("R:omarchy.clock").returncode, 0)
+        self.assertEqual(self.layout()["right"].count(entry), 1)
+
+    def test_failed_second_replace_restores_both_originals(self):
+        before = self.shell.read_bytes(), self.hidden.read_bytes()
+        result = self.interrupt_layout("error")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.shell.read_bytes(), self.hidden.read_bytes()), before)
+        self.assertIn("restored", result.stderr)
+
+    def test_recovery_refuses_to_overwrite_an_external_edit(self):
+        self.assertEqual(self.interrupt_layout("stop").returncode, 73)
+        self.shell.write_text(json.dumps({**STOCK, "new": True}))
+        result = self.run_apply("--recover")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("recovery", result.stderr)
+        self.assertTrue(self.config()["new"])
+
     def config(self):
         return json.loads(self.shell.read_text())
 
