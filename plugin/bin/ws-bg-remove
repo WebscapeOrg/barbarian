@@ -18,19 +18,15 @@ IMG="${1:?usage: ws-bg-remove <image-path>}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current"
 THEME="$(cat "$STATE/theme.name" 2>/dev/null)"
 [ -n "$THEME" ] || { echo "ws-bg-remove: no current theme name" >&2; exit 1; }
-ADDITIONS="$HOME/.config/omarchy/backgrounds"
-USERBG="$(realpath -m -- "$ADDITIONS")/$THEME"
-THEMEBG="$(readlink -f "$STATE/theme")/backgrounds"
+USERBG="$(realpath -m -- "$HOME/.config/omarchy/backgrounds/$THEME")"
+THEMEBG="$(realpath -m -- "$STATE/theme/backgrounds")"
 IMG="$(realpath -s -- "$IMG")"
 parent="$(realpath -- "${IMG%/*}")"
-if [[ "$parent" == "$USERBG" && ( "${IMG%/*}" == "$ADDITIONS/$THEME" || "${IMG%/*}" == "$USERBG" ) ]]; then
-  HOW=trash
-elif [ "$parent" = "$THEMEBG" ]; then
-  HOW=hide
-else
-  echo "This image does not belong to the current theme." >&2
-  exit 1
-fi
+case "$parent" in
+  "$THEMEBG") HOW=hide ;;
+  "$USERBG") HOW=trash ;;
+  *) echo "This image does not belong to the current theme." >&2; exit 1 ;;
+esac
 [ -f "$IMG" ] || { echo "No such image: $IMG" >&2; exit 1; }
 
 stable="$parent/${IMG##*/}"

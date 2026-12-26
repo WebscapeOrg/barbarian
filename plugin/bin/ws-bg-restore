@@ -16,8 +16,8 @@ HERE="$(dirname "$(readlink -f "$0")")"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current"
 THEME="$(cat "$STATE/theme.name" 2>/dev/null)"
 [ -n "$THEME" ] || { echo "ws-bg-restore: no current theme name" >&2; exit 1; }
-THEMEBG="$(readlink -f "$STATE/theme")/backgrounds"
-USERBG="$(realpath -m -- "$HOME/.config/omarchy/backgrounds")/$THEME"
+THEMEBG="$(realpath -m -- "$STATE/theme/backgrounds")"
+USERBG="$(realpath -m -- "$HOME/.config/omarchy/backgrounds/$THEME")"
 HIDDEN="$HOME/.config/omarchy/workspace-backgrounds/$THEME/hidden-images"
 
 IMG="$(realpath -s -- "$IMG")"

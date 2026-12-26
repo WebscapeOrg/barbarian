@@ -125,7 +125,9 @@ Choosing Auto or another image keeps hand-placed pin files under
 file. Removing a personal image sends only the selected entry to the trash.
 If that fails, the image, pins and Undo history stay in place. Removing
 an image and undoing the removal also work through a linked home or
-backgrounds folder. A link to another picture goes to the trash itself.
+backgrounds folder, including a link at the theme folder itself.
+A link to another picture goes to the trash itself. If the additions and
+shipped folders point to the same directory, the picture is only hidden.
 
 A theme tile uses the stable copy in the installed theme or stock theme.
 The picker maps pins back to their tiles, so hiding that picture and undoing

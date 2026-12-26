@@ -417,6 +417,39 @@ esac""")
     def test_remove_and_undo_across_a_linked_backgrounds_folder(self):
         self.check_linked_addition(self.own_bg.parent)
 
+    def test_remove_and_undo_across_a_linked_theme_folder(self):
+        self.check_linked_addition(self.own_bg)
+
+    def test_hide_and_undo_across_a_linked_shipped_folder(self):
+        self.theme_bg.symlink_to(self.theme_bg.rename(self.tmp / "shipped"))
+        picture = self.theme_bg / "2-b.jpg"
+        self.run_script(PICK, 2, picture)
+        self.run_script(REMOVE, picture)
+        self.assertEqual(self.pinned(), {})
+        self.assertEqual(self.hidden(), ["2-b.jpg"])
+        self.run_script(RESTORE, picture, 2)
+        self.assertIsNone(self.hidden())
+        self.assertEqual(self.pinned(), {"ws2.jpg": str(self.themes / "cat/backgrounds/2-b.jpg")})
+
+    def test_a_shipped_folder_linked_as_an_addition_is_only_hidden(self):
+        self.own_bg.rmdir()
+        self.own_bg.symlink_to(self.theme_bg)
+        self.stub("gio", "exit 1")
+        picture = self.own_bg / "2-b.jpg"
+        self.run_script(REMOVE, picture)
+        self.assertEqual(self.hidden(), ["2-b.jpg"])
+        self.assertTrue(picture.exists())
+        self.run_script(RESTORE, picture)
+        self.assertIsNone(self.hidden())
+
+    def test_a_physical_shipped_path_and_its_link_use_the_same_pin(self):
+        real = self.theme_bg.rename(self.tmp / "shipped")
+        self.theme_bg.symlink_to(real)
+        self.run_script(PICK, 2, real / "2-b.jpg")
+        self.assertEqual(self.pinned(), {"ws2.jpg": str(self.themes / "cat/backgrounds/2-b.jpg")})
+        self.run_script(REMOVE, self.theme_bg / "2-b.jpg")
+        self.assertEqual(self.pinned(), {})
+
     def check_linked_addition(self, folder):
         real = folder.rename(self.tmp / "real")
         folder.symlink_to(real)

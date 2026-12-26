@@ -24,7 +24,7 @@ GENERATED="$(readlink -f "$CURRENT")/backgrounds"
 
 identity() {
   local picture="$1" stem base ext
-  if [[ "${picture%/*}" != "$GENERATED" && "${picture%/*}" != "$CURRENT/backgrounds" ]]; then
+  if [[ ! "${picture%/*}" -ef "$GENERATED" ]]; then
     printf '%s\n' "$picture"
     return
   fi
