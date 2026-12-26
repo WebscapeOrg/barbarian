@@ -1158,5 +1158,84 @@ class RenumberGuard(unittest.TestCase):
             self.assertFalse(engine.arranging_now())
 
 
+class TerminalPrivacy(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.enterContext(mock.patch.object(engine, "SNAP_DIR", temporary.name))
+        self.enterContext(mock.patch.object(engine, "ws_name", return_value="Desk"))
+        self.enterContext(mock.patch.object(engine, "ANNOUNCE", True))
+        self.card = self.enterContext(mock.patch.object(engine, "card"))
+        self.enterContext(mock.patch.object(engine, "card_down"))
+        self.enterContext(mock.patch.object(engine, "desk_geometry", return_value={"x": 0, "y": 0, "w": 800, "h": 600}))
+        self.enterContext(mock.patch.object(engine.os, "readlink", return_value="/bin/foot"))
+        self.window = dict(WindowIdentity.win("viewer private-example", "0x1", "foot"), pid=99)
+        self.windows = [self.window]
+        self.enterContext(mock.patch.object(engine, "on_ws", return_value=self.windows))
+        self.path = pathlib.Path(engine.snap_path(1))
+
+    def test_running_arguments_never_reach_disk_or_cards(self):
+        with mock.patch.object(engine, "terminal_session", return_value=("/work", ["viewer", "private-example"], None)):
+            engine.take_snapshot(1)
+        self.assertNotIn("private-example", self.path.read_text())
+        self.assertNotIn("private-example", str(self.card.call_args))
+        window = engine.read_record(self.path)["windows"][0]
+        self.assertNotIn("offer", window)
+        self.check_fresh_terminal(window)
+
+    def check_fresh_terminal(self, window):
+        with mock.patch.object(engine, "reptile_ipc") as ipc, mock.patch.object(engine, "place_new"):
+            engine.open_placeholder(1, window)
+        payload = ipc.call_args.args[1]
+        self.assertNotIn("private-example", payload)
+        actions = json.loads(payload)["actions"]
+        self.assertEqual([a["kind"] for a in actions], ["open", "remove"])
+        self.assertIn("/work", actions[0]["launch"])
+
+    def test_legacy_offer_checks_the_actual_command_even_with_a_short_label(self):
+        here = "uwsm-app -- /bin/foot --working-directory=/work"
+        self.path.write_text(json.dumps({"workspace": 1, "windows": [{
+            **self.window, "offer": {"program": "viewer", "here": here, "where": "/work",
+                                     "run": here + " viewer private-example"}}]}))
+        record = engine.read_record(self.path)
+        self.assertNotIn("private-example", json.dumps(record))
+        self.check_fresh_terminal(record["windows"][0])
+        engine.edit(1, "share", ["0", "0.5"])
+        self.assertNotIn("private-example", self.path.read_text())
+        self.check_fresh_terminal(engine.read_record(self.path)["windows"][0])
+
+    def test_resaving_tiled_and_floating_placeholders_keeps_safe_choices_and_new_position(self):
+        for floating in (False, True):
+            for program in ([], ["/bin/viewer"], ["viewer", "private-example"]):
+                with self.subTest(floating=floating, program=program):
+                    self.windows[:] = [dict(self.window, floating=floating)]
+                    with mock.patch.object(engine, "terminal_session", return_value=("/work", program, "/bin/bash")):
+                        engine.take_snapshot(1)
+                    key = "floating" if floating else "windows"
+                    saved = json.loads(self.path.read_text())[key][0]
+                    self.windows[:] = [dict(self.window, title=saved["title"], floating=floating,
+                                           at=[120, 40], placeholder="abcdef")]
+                    engine.take_snapshot(1)
+                    new = json.loads(self.path.read_text())[key][0]
+                    self.assertEqual(new["at"], [120, 40])
+                    self.assertIn("/work", json.dumps(new))
+                    self.assertNotIn("private-example", json.dumps(new))
+                    if not program:
+                        self.assertEqual(new["launch"], saved["launch"])
+                    elif len(program) == 1:
+                        self.assertEqual(new["offer"]["program"], "viewer")
+                        self.assertEqual(new["offer"]["run"], saved["offer"]["run"])
+                    else:
+                        self.check_fresh_terminal(new)
+
+
+    def test_sanitized_record_matches_the_real_title(self):
+        with mock.patch.object(engine, "terminal_session", return_value=("/work", [], "/bin/bash")):
+            engine.take_snapshot(1)
+        saved = engine.read_record(self.path)["windows"][0]
+        other = dict(self.window, address="0x2", title="/work")
+        self.assertEqual(engine.assign([{"win": saved}], [other, self.window])[0], self.window)
+
+
 if __name__ == "__main__":
     unittest.main()

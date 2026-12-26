@@ -56,6 +56,7 @@ that day — Q-024 in the private machine repo — and the rule went with them.)
 import contextlib
 import fcntl
 import functools
+import hashlib
 import json
 import os
 import re
@@ -415,7 +416,10 @@ def window_matches(c, w, exact):
     """Whether a live window `c` may fill the recorded `w`: exact-title first, fallback loose —
     and a summons app matches under either era's class (the plugin's window in the shell, or
     the standalone app's own), while every other app stays strict on its class."""
-    if exact and c["title"][:60] != w.get("title", "")[:60]:
+    if exact and w.get("title_id") and not c.get("placeholder"):
+        if title_id(c) != w["title_id"]:
+            return False
+    elif exact and c["title"][:60] != w.get("title", "")[:60]:
         return False
     if c["class"] == w["class"]:
         return summons_title(c) == summons_title(w)
@@ -716,20 +720,35 @@ def recordable_floats(windows):
                         and app_identity(c) not in tiled and not never_close(c["class"])])
 
 
-def float_record(c, ws, g):
-    """One floating window as a recording holds it: its launch command and its rectangle, in
-    fractions of the screen below the bar so the same recording fits another screen."""
+def title_id(window):
+    return hashlib.sha256(window.get("title", "")[:60].encode()).hexdigest()
+
+
+def snapshot_window(window, ws, previous, runs):
+    saved = previous.get(window["address"])
+    terminal = kind_of(window["class"]) == "terminal"
+    fields = {"class": window["class"], "title": window["title"][:60]}
+    if saved:
+        fields.update({key: saved[key] for key in ("launch", "offer", "fresh", "title", "title_id") if key in saved})
+        fields.setdefault("launch", None)
+        return fields
+    fields["launch"] = launcher_for_win(window, ws)
+    if not terminal:
+        return fields
+    fields.update(title_id=title_id(window), title="")
+    if not fields["launch"]:
+        how = terminal_record(window)
+        if "said" in how:
+            runs.append(how.pop("said"))
+        fields.update(how)
+    return fields
+
+
+def float_record(c, details, g):
     x, y = c["at"]
     w, h = c["size"]
-    launch = launcher_for_win(c, ws)
-    # A floating terminal is read the same way a tiled one is: reopened in its folder when it was
-    # at its prompt, offered in its placeholder when it was running something.
-    how = terminal_record(c) if kind_of(c["class"]) == "terminal" and not launch else {}
     return {
-        "class": c["class"],
-        "title": c["title"][:60],
-        "launch": launch or how.get("launch"),
-        **({"offer": how["offer"]} if how.get("offer") else {}),
+        **details,
         "at": [x, y],
         "size": [w, h],
         "frac": [round((x - g["x"]) / g["w"], 4), round((y - g["y"]) / g["h"], 4),
@@ -845,18 +864,18 @@ def take_snapshot(ws):
     own = {c["address"] for c in without_links(wins)}
     tree = prune(split_tree(wins), lambda c: c["address"] in own) if wins else None
     steps = steps_from_tree(tree) if tree else []
-    launch, offer, runs = {}, {}, []
-    for s in steps:
-        klass = s["win"]["class"]
-        launch[id(s["win"])] = launcher_for_win(s["win"], ws)
-        if kind_of(klass) == "terminal" and not launch[id(s["win"])]:
-            how = terminal_record(s["win"])
-            launch[id(s["win"])] = how.get("launch")
-            if how.get("offer"):
-                offer[id(s["win"])] = how["offer"]
-            if how.get("said"):
-                runs.append(how["said"])
-    floats = [float_record(c, ws, desk_geometry()) for c in recordable_floats(desk)]
+    previous = {}
+    if any(c.get("placeholder") for c in desk):
+        old = read_record(snap_path(ws)) or {}
+        records = old.get("windows", []) + (old.get("floating") or [])
+        for i, c in match_windows(records, without_links(desk)).items():
+            if c.get("placeholder"):
+                previous[c["address"]] = records[i]
+    runs = []
+    floaters = recordable_floats(desk)
+    details = {c["address"]: snapshot_window(c, ws, previous, runs)
+               for c in [s["win"] for s in steps] + floaters}
+    floats = [float_record(c, details[c["address"]], desk_geometry()) for c in floaters]
     record = {
         "workspace": ws,
         "name": name,
@@ -866,15 +885,12 @@ def take_snapshot(ws):
         # side keeps. `at`/`size` are kept for reading, not restoring.
         "windows": [
             {
-                "class": s["win"]["class"],
-                "title": s["win"]["title"][:60],
-                "launch": launch[id(s["win"])],
+                **details[s["win"]["address"]],
                 "after": s["after"],
                 "side": s["side"],
                 "share": round(s["share"], 3) if s["share"] is not None else None,
                 "at": s["win"]["at"],
                 "size": s["win"]["size"],
-                **({"offer": offer[id(s["win"])]} if id(s["win"]) in offer else {}),
             }
             for s in steps
         ],
@@ -882,8 +898,8 @@ def take_snapshot(ws):
         "floating": floats,
     }
     write_record(record)
-    unknown = ([w["class"] for w in record["windows"] if not w["launch"] and not w.get("offer")]
-               + [f["class"] for f in floats if not f["launch"] and not f.get("offer")])
+    unknown = [w["class"] for w in record["windows"] + floats
+               if not w["launch"] and not w.get("offer") and not w.get("fresh")]
     count = len(record["windows"]) + len(floats)
     print(f"ws{ws} ({name}): recorded {count} windows → {snap_path(ws)}")
     if steps:
@@ -915,11 +931,12 @@ def terminals_will(runs):
         return None
     if len(runs) <= 2:
         return f"Restoring this desk will {' and '.join(runs)}."
-    return (f"Restoring this desk will bring back its {len(runs)} terminals in their folders, and offer "
-            "to run again what they were running.")
+    return f"Restoring this desk will use the saved folders for its {len(runs)} terminals."
 
 
 def write_record(record):
+    for window in record["windows"] + record.get("floating", []):
+        clean_terminal(window)
     body = json.dumps(record, indent=2) + "\n"
     features.atomic_write(snap_path(record["workspace"]), body)
 
@@ -943,7 +960,7 @@ def record_from_steps(ws, name, steps, floats=()):
                 "share": round(s["share"], 3) if s.get("share") is not None else None,
                 "at": s["win"].get("at"),
                 "size": s["win"].get("size"),
-                **({"offer": s["win"]["offer"]} if s["win"].get("offer") else {}),
+                **{key: s["win"][key] for key in ("offer", "fresh", "title_id") if key in s["win"]},
             }
             for s in steps
         ],
@@ -1110,14 +1127,17 @@ def open_placeholder(ws, win, floating=False):
         return None
     klass = win["class"]
     token = secrets.token_hex(3)
-    offer = win.get("offer")
+    offer = win.get("offer") or win.get("fresh")
     actions = []
     if offer:
         headline = f"This terminal was running {offer['program']} in {offer['where']}"
         reason = ("Barbarian asks before running a program again, so a command that was only meant "
                   "to run once is never repeated by surprise.")
-        actions.append({"kind": "run", "label": f"Run {offer['program']}", "detail": f"in {offer['where']}",
-                        "launch": offer["run"], "match": klass, "name": offer["program"]})
+        if offer.get("run"):
+            actions.append({"kind": "run", "label": f"Run {offer['program']}", "detail": f"in {offer['where']}",
+                            "launch": offer["run"], "match": klass, "name": offer["program"]})
+        else:
+            reason = "The command arguments were private. You can open a fresh terminal here."
         actions.append({"kind": "open", "label": "Open a new terminal", "detail": f"in {offer['where']}",
                         "launch": offer["here"], "match": klass, "name": "a new terminal"})
     else:
@@ -1245,16 +1265,73 @@ def terminal_record(win):
     here = terminal_argv(win["class"], exe, folder, [])
     if not here:
         return {}
+    return terminal_choices(win["class"], exe, folder, program, shell)
+
+
+def terminal_choices(klass, exe, folder, program, shell):
     where = ("your home folder" if folder == HOME
              else "~" + folder[len(HOME):] if folder.startswith(HOME + "/") else folder)
+    here = "uwsm-app -- " + shlex.join(terminal_argv(klass, exe, folder, []))
     if not program:
-        return {"launch": "uwsm-app -- " + shlex.join(here), "said": f"reopen a terminal in {where}"}
+        return {"launch": here, "title": where[:60], "said": f"reopen a terminal in {where}"}
+    shown = os.path.basename(program[0])
+    if not re.fullmatch(r"[a-zA-Z0-9._+-]+", shown):
+        shown = "a program"
+    choice = {"here": here, "program": shown, "where": where}
+    title = f"{shown} in {where}"[:60]
+    if len(program) != 1 or shown == "a program":
+        return {"fresh": choice, "title": title, "said": f"offer a new terminal in {where}"}
     command = [shell, "-ic", f"{shlex.join(program)}; exec {shlex.quote(shell)}"] if shell else program
-    shown = shlex.join(program)
-    shown = shown if len(shown) <= 40 else shown[:39] + "…"
-    return {"offer": {"run": "uwsm-app -- " + shlex.join(terminal_argv(win["class"], exe, folder, command)),
-                      "here": "uwsm-app -- " + shlex.join(here), "program": shown, "where": where},
-            "said": f"offer to run {shown} in {where} again"}
+    choice["run"] = "uwsm-app -- " + shlex.join(terminal_argv(klass, exe, folder, command))
+    return {"offer": choice, "title": title, "said": f"offer to run {shown} in {where} again"}
+
+
+def clean_terminal(win):
+    klass = win["class"]
+    if kind_of(klass) != "terminal":
+        return
+    win.setdefault("title_id", title_id(win))
+    win["title"] = ""
+    fresh = win.pop("fresh", None)
+    offer = win.pop("offer", None) or fresh or {}
+    here = offer.get("here") or win.get("launch")
+    win["launch"] = None
+    if not here:
+        return
+    try:
+        args = shlex.split(here)
+        exe = args[2]
+        folder = args[3].partition("=")[2] if args[3].startswith("--working-directory=") else args[4]
+        if not folder.startswith("/") or args != ["uwsm-app", "--"] + terminal_argv(klass, exe, folder, []):
+            return
+        if not offer:
+            choice = terminal_choices(klass, exe, folder, [], None)
+        else:
+            name = (offer.get("program", "").split() or ["program"])[0]
+            choice = terminal_choices(klass, exe, folder, [name, ""], None)
+            if offer.get("run"):
+                with contextlib.suppress(ValueError):
+                    choice = checked_restart(klass, exe, folder, args, offer["run"]) or choice
+        choice.pop("said")
+        win.update(choice)
+    except (ValueError, IndexError, TypeError):
+        return
+
+
+def checked_restart(klass, exe, folder, here, run):
+    command = shlex.split(run)[len(here):]
+    if command[:1] == ["-e"]:
+        command = command[1:]
+    shell = None
+    if len(command) == 3 and is_shell(command) and command[1] == "-ic":
+        shell = command[0]
+        command = shlex.split(command[2].removesuffix(f"; exec {shlex.quote(shell)}"))
+    if len(command) != 1:
+        return None
+    choice = terminal_choices(klass, exe, folder, command, shell)
+    if choice.get("offer", {}).get("run") == run:
+        return choice
+    return None
 
 
 def place_new(is_it, ws, timeout, floating=False):
@@ -1366,6 +1443,7 @@ def read_record(path):
         for win in record["windows"] + (record.get("floating") or []):
             if not isinstance(win["class"], str):
                 raise ValueError
+            clean_terminal(win)
         tree_from_steps(steps_of(record))
         return without_recorded_links(record)
     except FileNotFoundError:
@@ -2027,7 +2105,7 @@ def desk_model(ws, name, all_clients, g):
             "x": round(fx, 4), "y": round(fy, 4), "w": round(fw, 4), "h": round(fh, 4),
         })
     taken = {c["address"] for c in assigned.values()} | {c["address"] for c in float_found.values()}
-    extra = [{"class": c["class"], "label": label_for(c["class"]), "title": c["title"]}
+    extra = [{"class": c["class"], "label": label_for(c["class"]), "title": "" if kind_of(c["class"]) == "terminal" else c["title"]}
              for c in by_position(on_desk) if c["address"] not in taken and not never_close(c["class"])]
     return {"ws": ws, "name": name, "recorded": record is not None, "windows": windows,
             "splits": splits, "floating": floating, "extra": extra}

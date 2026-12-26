@@ -213,6 +213,12 @@ When placing a window, the selected block gives its right and below buttons
 priority. A divider must move and change the recorded share at three decimal
 places before the panel schedules a restore.
 
+Terminal labels show only the program name and folder. A command with
+arguments gets a fresh-terminal option in that folder. Only a program with
+no arguments can be offered for restart. Older offers pass through the same
+check on read and are cleaned on the next save. A title fingerprint keeps
+similarly named terminals distinct. Saving placeholders retains their choices.
+
 ## What's inside
 
 - **`plugin/`** — the Quickshell bar widget (`atlas.arrange`) and, as the same plugin's
