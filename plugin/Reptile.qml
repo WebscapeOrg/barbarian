@@ -78,6 +78,18 @@ Panel {
   property int desk: 0
   // Desks edited here and not yet put back — restored once, the next time one is entered.
   property var dirtyList: []
+  property bool renumbering: false
+
+  function remapDesks(mapping) {
+    var moved = []
+    for (var n of dirtyList) {
+      if (mapping[n] !== null) moved.push(mapping[n] ?? n)
+    }
+    dirtyList = moved
+    desk = mapping[desk] === null ? 0 : (mapping[desk] ?? desk)
+    renumbering = false
+    if (opened) load()
+  }
   property string loadError: ""
   // The add flow: the picker replaces the board; a pick becomes `adding` and waits for the
   // block it should sit beside (a desk with nothing recorded skips the wait).
@@ -377,7 +389,7 @@ Panel {
     function onRawEvent(event) {
       if (!event || event.name !== "workspacev2") return
       var id = parseInt(String(event.data).split(",")[0], 10)
-      if (isNaN(id) || (saveProc.running && id === root.savingDesk) || !root.isDirty(id) || visitProc.running) return
+      if (root.renumbering || isNaN(id) || (saveProc.running && id === root.savingDesk) || !root.isDirty(id) || visitProc.running) return
       root.clearDirty(id)
       visitProc.command = ["sh", "-c", root.tool + " restore --on-visit " + id]
       visitProc.running = true

@@ -1,0 +1,11 @@
+set -eu
+[ ! -f "$HOME/wait" ] || exec sleep infinity
+if [ -f "$HOME/refuse" ]; then
+  printf '%s\n' 'hook edit' > "$WS_LAYOUT_SNAPS/ws1.json"
+  echo "Hook refused the order" >&2
+  exit 1
+fi
+[ "${BARBARIAN_RENUMBER_LOCK:-}" = "$WS_LAYOUT_SNAPS/.arranging" ] || { echo "No inherited lock" >&2; exit 1; }
+timeout 10 "$TEST_ROOT/plugin/bin/barbarian-stash" save "$WS_LAYOUT_SNAPS/ws1.json" first
+result="$(timeout 10 python3 -B "$TEST_ROOT/engine/ws-layout" show 9 --quiet)" || [ "$?" = 1 ]
+[ "$result" = "ws9: no recording" ]

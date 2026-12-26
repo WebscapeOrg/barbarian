@@ -109,6 +109,12 @@ Panel {
     function layouts(): void { reptilePanel.toggle() }
     function laying(message: string): string { reptilePanel.laying(message); return "ok" }
     function explain(message: string, reason: string): string { reptilePanel.explain(message, reason); return "ok" }
+    function renumbered(mapping: string): string {
+      var result = JSON.parse(mapping)
+      root.deskError = result.message || ""
+      reptilePanel.remapDesks(result)
+      return "ok"
+    }
     function laid(): string { reptilePanel.laid(); return "ok" }
     function placeholder(json: string): string { return reptilePanel.placeholder(json) }
     function unplace(token: string): string { reptilePanel.unplace(token); return "ok" }
@@ -188,6 +194,7 @@ Panel {
   property bool dirty: false
   property bool cancelled: false
   property string loadError: ""
+  property string deskError: ""
   // The middle (workspaces) column: which row is being renamed inline (-1 = none), and
   // whether renaming exists on this machine at all (workspace-edit is SER8-only — on the
   // MacBook names come from the sync, so the pencil is not offered there).
@@ -528,7 +535,14 @@ Panel {
     Qt.callLater(nextJob)
   }
   function nextJob() {
-    if (currentJob || jobs.length === 0) return
+    if (currentJob) return
+    if (jobs.length === 0) {
+      if (pendingOrder.length) {
+        Quickshell.execDetached(pendingOrder)
+        pendingOrder = []
+      }
+      return
+    }
     currentJob = jobs[0]
     jobProc.command = currentJob.command
     jobs = jobs.slice(1)
@@ -1381,7 +1395,9 @@ Panel {
 
   // Detached: it outlives the panel, and a bar reload from the layout write above cannot stop
   // it half way. It reports only failures, as a notification.
+  property var pendingOrder: []
   function renumberDesks() {
+    reptilePanel.renumbering = true
     var argv = [renumberScript, "--order"]
     var order = []
     for (var i = 0; i < lmW.count; i++) order.push(lmW.get(i).num)
@@ -1389,7 +1405,29 @@ Panel {
     for (var k in deskMerges) argv.push("--delete", k + ":" + deskMerges[k])
     for (var j = 0; j < lmW.count; j++)
       if (lmW.get(j).fresh) argv.push("--add", lmW.get(j).num + ":" + lmW.get(j).rawName)
-    Quickshell.execDetached(["sh", "-c", 'exec "$0" "$@" >/dev/null 2>&1'].concat(argv))
+    pendingOrder = argv
+    nextJob()
+  }
+
+  Timer {
+    running: reptilePanel.renumbering && root.pendingOrder.length === 0
+    interval: 5000
+    onTriggered: root.checkDeskOrder()
+  }
+
+  function checkDeskOrder() {
+    if (pendingOrder.length || !reptilePanel.renumbering || orderWait.running) return
+    orderWait.command = ["flock", "-x", snapDir + "/.arranging", "true"]
+    orderWait.running = true
+  }
+
+  Process {
+    id: orderWait
+    onExited: {
+      if (!reptilePanel.renumbering) return
+      reptilePanel.renumbering = false
+      root.deskError = "Barbarian could not confirm the new desk order."
+    }
   }
 
   function acceptAndClose() { close() }
@@ -2849,14 +2887,14 @@ Panel {
 
         Item {
           width: parent.width
-          height: root.loadError !== "" ? errText.implicitHeight + Style.space(6) : 0
-          visible: root.loadError !== ""
+          height: errText.text !== "" ? errText.implicitHeight + Style.space(6) : 0
+          visible: errText.text !== ""
 
           Text {
             id: errText
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width
-            text: root.loadError
+            text: root.loadError || root.deskError
             textFormat: Text.PlainText
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption

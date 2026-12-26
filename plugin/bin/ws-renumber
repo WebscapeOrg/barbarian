@@ -75,6 +75,7 @@ HYPRLAND_INSTANCE_SIGNATURE at another Hyprland.
 """
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -90,6 +91,7 @@ BACKGROUNDS = Path(os.environ.get("WS_RENUMBER_BACKGROUNDS")
 LAYOUTS = Path(os.environ.get("WS_RENUMBER_LAYOUTS")
                or HOME / ".local/state/omarchy/workspace-layouts")
 SCREENS = Path(os.environ.get("WS_RENUMBER_SCREENS") or HOME / ".local/state/omarchy")
+SNAPSHOTS = Path(os.environ.get("WS_LAYOUT_SNAPS") or HOME / ".config/omarchy/workspace-layout/snapshots")
 NUMBERS_PER_SCREEN = 10
 HOOKS = Path(os.environ.get("WS_RENUMBER_HOOKS") or HOME / ".config/omarchy/hooks")
 HOOK_NAME = "workspaces-renumbered"
@@ -101,11 +103,6 @@ SETTLE = float(os.environ.get("WS_RENUMBER_SETTLE") or "1.0")
 
 class Failure(Exception):
     pass
-
-
-# Set once the hooks have rewritten the machine's config, so a failure after that point says so:
-# the config then describes the new order while the running desks may not.
-config_rewritten = [False]
 
 
 def log(message):
@@ -353,7 +350,11 @@ def run_hooks(moves, deletes, adds):
     args = hook_args(moves, deletes, adds)
     for script in hook_scripts():
         log(f"hook {script} {' '.join(args)}")
-        result = subprocess.run(["bash", str(script), *args], capture_output=True, text=True)
+        environment = dict(os.environ, BARBARIAN_RENUMBER_LOCK=str(SNAPSHOTS / ".arranging"))
+        result = subprocess.run(["timeout", "-k", "2", "60", "bash", str(script), *args],
+                                capture_output=True, text=True, errors="replace", env=environment)
+        if result.returncode in (124, 137):
+            raise Failure(f"{script.name} timed out after 60 seconds.")
         for line in (result.stdout + result.stderr).strip().splitlines():
             log(f"  {line}")
         if result.returncode != 0:
@@ -363,45 +364,158 @@ def run_hooks(moves, deletes, adds):
 
 # ── files Barbarian and stock Omarchy key by desk number ─────────────────────
 
-def renumber_named(folder, pattern, name_for, moves, deletes):
-    """Rename files matching `pattern` (group 1 = the desk number) through a spare name first, so
-    two desks trading numbers never overwrite each other."""
+def content(path):
+    if path.is_symlink():
+        return os.readlink(path)
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def spare_path(path, prefix):
+    spare = path.with_name(prefix + path.name)
+    number = 1
+    while os.path.lexists(spare):
+        spare = path.with_name(f"{prefix}{number}-{path.name}")
+        number += 1
+    return spare
+
+
+def stage(path, value):
+    if value is None:
+        return None
+    spare = spare_path(path, "unplaced-")
+    if isinstance(value, str):
+        spare.symlink_to(value)
+        return spare
+    with spare.open("xb") as stream:
+        try:
+            if path.parent == SNAPSHOTS:
+                os.fchmod(stream.fileno(), 0o600)
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except OSError:
+            spare.unlink()
+            raise
+    return spare
+
+
+def install_files(changes):
+    staged = {}
+    failed = set()
+    for path, value in changes.items():
+        try:
+            staged[path] = stage(path, value)
+        except OSError as error:
+            log(f"Could not prepare {path}: {error}")
+            failed.add(path)
+    preserve = {path.parent for path in failed}
+    for path in changes:
+        try:
+            if path.parent in preserve and os.path.lexists(path):
+                path.rename(spare_path(path, "previous-"))
+            if path in failed:
+                continue
+            if staged[path] is None:
+                path.unlink(missing_ok=True)
+            else:
+                os.replace(staged[path], path)
+        except OSError as error:
+            failed.add(path)
+            log(f"Could not update {path}: {error}")
+    for path in failed:
+        if path.parent != SNAPSHOTS or not os.path.lexists(path):
+            continue
+        try:
+            path.rename(spare_path(path, "previous-"))
+        except OSError as error:
+            log(f"Could not set aside {path}: {error}")
+    return sorted(failed)
+
+
+def renumber_named(folder, pattern, moves, deletes, adds):
     if not folder.is_dir():
-        return
-    parked = []
+        return {}
+    changes = {}
+    incoming = {}
     for path in sorted(folder.iterdir()):
         found = re.fullmatch(pattern, path.name)
         if not found:
             continue
-        n = int(found.group(1))
-        if n in deletes:
-            path.unlink()
-            log(f"removed {path}")
-        elif n in moves:
-            spare = path.with_name(".renumber-" + path.name)
-            os.replace(path, spare)
-            parked.append((spare, name_for(path.name, moves[n]), n))
-    for spare, final, n in parked:
-        target = spare.with_name(final)
-        os.replace(spare, target)
-        log(f"moved {folder.name}/{spare.name[len('.renumber-'):]} → {final}")
-        yield target, n
+        old = int(found[1])
+        if old in deletes or old in moves or old in adds or old in moves.values():
+            changes[path] = None
+        if old not in moves:
+            continue
+        new = moves[old]
+        target = path.with_name(path.name[:found.start(1)] + str(new) + path.name[found.end(1):])
+        value = content(path)
+        if folder == LAYOUTS:
+            value = re.sub(r'workspace\s*=\s*"%d"' % old, f'workspace = "{new}"', path.read_text()).encode()
+        incoming[target] = value
+    return changes | incoming
 
 
-def renumber_pins(moves, deletes):
-    if not BACKGROUNDS.is_dir():
-        return
-    for theme in sorted(p for p in BACKGROUNDS.iterdir() if p.is_dir() and p.name != "solids"):
-        for _ in renumber_named(theme, r"ws(\d+)\.[A-Za-z0-9]+",
-                                lambda name, new: re.sub(r"^ws\d+", f"ws{new}", name), moves, deletes):
-            pass
+def renumber_pins(moves, deletes, adds):
+    changes = {}
+    if BACKGROUNDS.is_dir():
+        for theme in sorted(BACKGROUNDS.iterdir()):
+            if theme.is_dir() and theme.name != "solids":
+                changes.update(renumber_named(theme, r"ws(\d+)\.[A-Za-z0-9]+", moves, deletes, adds))
+    return changes
+
+
+def recording_identity(path):
+    try:
+        return path.lstat().st_ino, path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def valid_recording(path, data):
+    try:
+        record = json.loads(data)
+        windows = record["windows"] + (record.get("floating") or [])
+        return (isinstance(windows, list) and record["workspace"] == int(path.stem[2:])
+                and all(isinstance(window["class"], str) for window in windows))
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def renumber_recordings(moves, before):
+    owned, broken = set(), set()
+    for path, original in before.items():
+        current = recording_identity(path)
+        if current == original:
+            continue
+        if current is None or valid_recording(path, current[1]):
+            owned.add(path)
+        else:
+            broken.add(path)
+
+    changes = {path: None for path in before if path not in owned}
+    for source, version in before.items():
+        new = moves.get(int(source.stem[2:]))
+        target = SNAPSHOTS / f"ws{new}.json" if new else None
+        if version is None or (source in owned and target not in broken):
+            continue
+        _, data = version
+        if not target or (target in owned and os.path.lexists(target)):
+            changes[spare_path(source, "displaced-")] = data
+            continue
+        record = json.loads(data)
+        record["workspace"] = new
+        changes[target] = (json.dumps(record, indent=2) + "\n").encode()
+    return changes
 
 
 def renumber_auto_index(new_of, moves, deletes):
     """Desk N's Auto wallpaper is the theme's Nth image unless this file says otherwise, so a desk
     that moves carries its image number with it and an Auto desk keeps its picture."""
-    if not moves and not deletes:
-        return
+    if not BACKGROUNDS.is_dir() or not (moves or deletes):
+        return {}
     path = BACKGROUNDS / "auto-index"
     index = {}
     if path.is_file():
@@ -417,31 +531,21 @@ def renumber_auto_index(new_of, moves, deletes):
     for n, image in index.items():
         if n not in new_of and n not in deletes:
             changed.setdefault(n, image)
-    if not BACKGROUNDS.is_dir():
-        return
     text = "".join(f"{n} {image}\n" for n, image in sorted(changed.items()))
-    if text == "":
-        if path.exists():
-            path.unlink()
-        return
-    tmp = path.with_name(".auto-index.tmp")
-    tmp.write_text("# desk number → which of the theme's images is its Auto wallpaper\n" + text)
-    os.replace(tmp, path)
-    log(f"auto-index: {text.strip().replace(chr(10), ', ')}")
+    if not text:
+        return {path: None}
+    return {path: ("# desk number → which of the theme's images is its Auto wallpaper\n" + text).encode()}
 
 
-def renumber_layouts(moves, deletes):
-    for path, old in renumber_named(LAYOUTS, r"(\d+)\.lua", lambda name, new: f"{new}.lua",
-                                    moves, deletes):
-        text = path.read_text()
-        path.write_text(re.sub(r'workspace\s*=\s*"%d"' % old, f'workspace = "{moves[old]}"', text))
+def renumber_layouts(moves, deletes, adds):
+    return renumber_named(LAYOUTS, r"(\d+)\.lua", moves, deletes, adds)
 
 
 def renumber_desks_of_unplugged_screens(moves, deletes):
     """Omarchy sends each of these desks back to its screen by the number in the first column."""
     record = screen_record("workspaces-merged")
     if not record.is_file():
-        return
+        return {}
     before = record.read_text()
     gone = set(deletes) | (set(moves.values()) - set(moves))
     kept = []
@@ -451,10 +555,7 @@ def renumber_desks_of_unplugged_screens(moves, deletes):
             kept.append(line)
         elif int(number) not in gone:
             kept.append(f"{moves.get(int(number), int(number))}{tab}{rest}")
-    if "".join(kept) != before:
-        spare = record.with_name(".renumber-merged")
-        spare.write_text("".join(kept))
-        os.replace(spare, record)
+    return {record: "".join(kept).encode()} if "".join(kept) != before else {}
 
 
 # ── the live desks ───────────────────────────────────────────────────────────
@@ -495,7 +596,69 @@ def make_desks(adds, monitor):
         log(f"desk {n}: added" + (f" as {name}" if name else ""))
 
 
+def report_order(mapping):
+    try:
+        result = subprocess.run(["omarchy-shell", "-q", "atlas.arrange", "renumbered", json.dumps(mapping)],
+                                capture_output=True, timeout=5)
+        if result.returncode:
+            log("Could not update pending restores in the panel.")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log(f"Could not reach the panel: {error}")
+
+
 def main():
+    if "--dry-run" in sys.argv:
+        return rearrange({})
+    result = {}
+    lock = None
+    try:
+        SNAPSHOTS.mkdir(parents=True, exist_ok=True)
+        lock = (SNAPSHOTS / ".arranging").open("a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rearrange(result)
+    except (Failure, OSError, ValueError) as problem:
+        result["message"] = (result.get("message", "") + " " + str(problem)).strip()
+    finally:
+        report_order(result)
+        if lock:
+            lock.close()
+    if "message" in result:
+        raise Failure(result["message"])
+    log("done")
+
+
+def move_desks(moves, merges, names, focused, errors_before):
+    in_play = set(moves) | set(moves.values()) | set(merges)
+    let_go(in_play)
+    alive = {w["id"] for w in query("workspaces")}
+    base = max([10000] + [n + 1 for n in alive])
+    parked = {old: base + new for old, new in sorted(moves.items()) if old in alive}
+    for old, spare in parked.items():
+        change_id(old, spare)
+    log(f"parked {parked}")
+    standing = merges.get(focused, focused)
+    teach = parked and not screens_have_numbers() and not bar_follows_numbers()
+    if teach:
+        if standing in parked:
+            unsettle_focus(parked[standing], names[standing], 1)
+        reload(errors_before)
+        let_go(in_play)
+    for old, spare in parked.items():
+        change_id(spare, moves[old])
+    if teach and standing in parked:
+        unsettle_focus(moves[standing], names[standing], 2)
+    reload(errors_before)
+
+    alive = {w["id"] for w in query("workspaces")}
+    if set(parked.values()) & alive:
+        raise Failure("Some desks still have temporary numbers.")
+    for old, name in names.items():
+        new = moves.get(old, old)
+        if new in alive:
+            dispatch(f'hl.dsp.workspace.rename({{ workspace = "{new}", name = {lua_string(name)} }})')
+
+
+def rearrange(result):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--order", required=True)
     parser.add_argument("--delete", action="append", default=[])
@@ -506,13 +669,13 @@ def main():
     workspaces = {w["id"]: w for w in query("workspaces")}
     order, merges, new_of, moves, deletes, adds = parse_plan(args.order, args.delete, args.add, screens_of(workspaces))
     refuse_a_screen_without_desks(merges, order, workspaces)
-    log(f"plan: order {order} · moves {moves} · deleted {deletes} · added {adds}")
-    if not moves and not deletes and not adds:
-        log("nothing to do")
-        return
     if args.dry_run:
         for line in hook_args(moves, deletes, adds):
             print(line)
+        return
+    log(f"plan: order {order} · moves {moves} · deleted {deletes} · added {adds}")
+    if not moves and not deletes and not adds:
+        log("nothing to do")
         return
 
     fresh = {int(spec.partition(":")[0]) for spec in args.add}
@@ -524,96 +687,64 @@ def main():
     focused = query("activeworkspace").get("id")
     names = {old: (str(new_of[old]) if old not in workspaces or plain_name(workspaces[old])
                    else workspaces[old]["name"]) for old in existing}
-    expected = {}   # window address → the desk number it must end up on
-    for c in windows:
-        n = c["workspace"]["id"]
-        if n in new_of:
-            expected[c["address"]] = new_of[n]
-        elif n in merges:
-            expected[c["address"]] = new_of[merges[n]]
+    destinations = new_of | deletes
+    expected = {window["address"]: destinations[window["workspace"]["id"]] for window in windows
+                if window["workspace"]["id"] in destinations}
 
-    teach_the_bar = not screens_have_numbers() and not bar_follows_numbers()
-    was_paused = autoreload_paused()
+    affected = set(moves) | set(deletes) | set(moves.values()) | set(adds)
+    paths = [SNAPSHOTS / f"ws{number}.json" for number in sorted(affected)]
+    before = {path: recording_identity(path) for path in paths}
+    for path, version in before.items():
+        if version and not valid_recording(path, version[1]):
+            raise Failure(f"Could not read recording {path.name}.")
+    changes = renumber_pins(moves, deletes, adds)
+    changes.update(renumber_auto_index(new_of, moves, deletes))
+    changes.update(renumber_layouts(moves, deletes, adds))
+    changes.update(renumber_desks_of_unplugged_screens(moves, deletes))
+
+    paused = autoreload_paused()
     errors_before = config_errors()
     set_autoreload_paused(True)
     try:
-        # Machine config first: if a hook refuses, nothing on screen has changed.
         run_hooks(moves, deletes, adds)
-        config_rewritten[0] = bool(hook_scripts())
-        renumber_pins(moves, deletes)
-        renumber_auto_index(new_of, moves, deletes)
-        renumber_layouts(moves, deletes)
-
-        for old, into in merges.items():
-            for c in windows:
-                if c["workspace"]["id"] == old:
-                    dispatch(f'hl.dsp.window.move({{ workspace = "{into}", follow = false, '
-                             f'window = "address:{c["address"]}" }})')
-            log(f"desk {old}: windows moved to desk {into}")
+        changes.update(renumber_recordings(moves, before))
+        failed = install_files(changes)
+        if failed:
+            files = ", ".join(f"{path.parent.name}/{path.name}" for path in failed)
+            result["message"] = f"Barbarian could not update {files}."
+        for client in windows:
+            old = client["workspace"]["id"]
+            if old in merges:
+                dispatch(f'hl.dsp.window.move({{ workspace = "{merges[old]}", follow = false, '
+                         f'window = "address:{client["address"]}" }})')
         if merges:
             leave_deleted_desks(merges, existing, workspaces, focused)
-
-        in_play = set(moves) | set(moves.values()) | set(deletes)
-        let_go(in_play)
-        alive = {w["id"] for w in query("workspaces")}
-        spare_base = max([10000] + [n + 1 for n in alive])
-        parked = {}
-        for old, new in sorted(moves.items()):
-            if old in alive:
-                parked[old] = spare_base + new
-                change_id(old, parked[old])
-        log(f"parked {parked}")
-
-        standing = merges.get(focused, focused)
-        teach_the_bar = teach_the_bar and bool(parked)
-        if teach_the_bar:
-            if standing in parked:
-                unsettle_focus(parked[standing], names[standing], 1)
-            reload(errors_before)
-            let_go(in_play)
-        for old, spare in sorted(parked.items()):
-            change_id(spare, moves[old])
-        if teach_the_bar and standing in parked:
-            unsettle_focus(moves[standing], names[standing], 2)
-        renumber_desks_of_unplugged_screens(moves, deletes)
-        reload(errors_before)
-
-        alive = {w["id"] for w in query("workspaces")}
-        for old in (old for old in existing if new_of[old] in alive):
-            dispatch(f'hl.dsp.workspace.rename({{ workspace = "{new_of[old]}", '
-                     f'name = {lua_string(names[old])} }})')
-        make_desks(adds, screen_of_new_desks(order, fresh, screens_of(workspaces))
-                   or next((workspaces[n].get("monitor") for n in order if n in workspaces), None))
-        # The wallpaper engine repaints on a desk SWITCH, and the pins moved under the desk on
-        # screen — its picture was the right one, but a desk that was focused for a deleted one
-        # was painted from its old number mid-pass. One repaint from where things now stand.
+        move_desks(moves, merges, names, focused, errors_before)
+        result.update(moves | dict.fromkeys(merges))
+        monitor = screen_of_new_desks(order, fresh, screens_of(workspaces))
+        make_desks(adds, monitor or next((workspaces[n].get("monitor") for n in existing if n in workspaces), None))
         engine = BACKGROUNDS / "per-workspace-wallpaper.sh"
         if os.access(engine, os.X_OK):
             subprocess.run([str(engine), "apply"], capture_output=True)
     finally:
-        set_autoreload_paused(was_paused)
+        set_autoreload_paused(paused)
 
     live = {c["address"]: c["workspace"]["id"] for c in query("clients")}
-    lost = [f"{address} on {live.get(address)} not {want}" for address, want in expected.items()
+    lost = [f"{address} on {live[address]} not {want}" for address, want in expected.items()
             if address in live and live[address] != want]
     if lost:
         raise Failure("windows on the wrong desk: " + "; ".join(lost))
-    alive = {w["id"] for w in query("workspaces")}
-    missing = sorted(n for n in adds if n not in alive)
+    missing = sorted(set(adds) - {w["id"] for w in query("workspaces")})
     if missing:
         raise Failure(f"the new desk {missing[0]} was not made")
-    log("done")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except Failure as problem:
+    except (Failure, OSError, ValueError) as problem:
         log(f"FAILED: {problem}")
-        body = str(problem)
-        if config_rewritten[0]:
-            body += ("\n\nYour config already has the new order, so logging out and back in "
-                     "brings the desks into line.")
-        subprocess.run(["notify-send", "-u", "critical", "Barbarian could not rearrange the desks",
-                        body], capture_output=True)
+        print(problem, file=sys.stderr)
+        subprocess.run(["notify-send", "-u", "critical", "Barbarian could not finish the desk changes",
+                        str(problem)], capture_output=True)
         sys.exit(1)

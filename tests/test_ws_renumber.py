@@ -32,6 +32,8 @@ def load(tmp):
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     module.LOG = tmp / "log"
+    module.SNAPSHOTS = tmp / "snapshots"
+    module.report_order = mock.Mock()
     return module
 
 
@@ -196,40 +198,44 @@ class Files(unittest.TestCase):
         self.layouts.mkdir()
         (self.layouts / "2.lua").write_text('hl.workspace_rule({ workspace = "2", layout = "scrolling" })\n')
 
+    def apply(self, changes):
+        self.m.SNAPSHOTS.mkdir(exist_ok=True)
+        self.assertEqual(self.m.install_files(changes), [])
+
     def pins(self, theme):
         return {p.name: os.readlink(p) for p in sorted((self.bg / theme).iterdir())}
 
     def test_pins_swap_in_every_theme(self):
-        self.m.renumber_pins({2: 3, 3: 2}, {})
+        self.apply(self.m.renumber_pins({2: 3, 3: 2}, {}, {}))
         self.assertEqual(self.pins("alpha"), {"ws1.png": "/images/a.png", "ws2.png": "/images/c.png",
                                               "ws3.png": "/images/b.png"})
         self.assertEqual(self.pins("beta"), {"ws2.png": "/images/z.png"})
         self.assertTrue((self.bg / "solids" / "ws1.png").exists())
 
     def test_deleted_desks_pins_go(self):
-        self.m.renumber_pins({3: 2}, {2: 1})
+        self.apply(self.m.renumber_pins({3: 2}, {2: 1}, {}))
         self.assertEqual(self.pins("alpha"), {"ws1.png": "/images/a.png", "ws2.png": "/images/c.png"})
 
     def test_auto_image_travels_with_the_desk(self):
         new_of = {1: 1, 3: 2, 2: 3}
-        self.m.renumber_auto_index(new_of, {3: 2, 2: 3}, {})
+        self.apply(self.m.renumber_auto_index(new_of, {3: 2, 2: 3}, {}))
         text = (self.bg / "auto-index").read_text()
         self.assertIn("2 3\n", text)
         self.assertIn("3 2\n", text)
         # Swapping back leaves every desk on its own image, and the file goes.
-        self.m.renumber_auto_index({1: 1, 3: 2, 2: 3}, {3: 2, 2: 3}, {})
+        self.apply(self.m.renumber_auto_index({1: 1, 3: 2, 2: 3}, {3: 2, 2: 3}, {}))
         self.assertFalse((self.bg / "auto-index").exists())
 
     def test_a_new_desk_put_first_takes_an_image_no_other_desk_has(self):
         order, merges, new_of, moves, deletes, adds = self.m.parse_plan("4,1,2,3", [], ["4:"])
-        self.m.renumber_auto_index(new_of, moves, deletes)
+        self.apply(self.m.renumber_auto_index(new_of, moves, deletes))
         index = (self.bg / "auto-index").read_text()
         # The new desk 1 shows the theme's 4th image; desks 1–3, now 2–4, keep theirs.
         for line in ("1 4\n", "2 1\n", "3 2\n", "4 3\n"):
             self.assertIn(line, index)
 
     def test_layout_rule_moves_with_its_desk(self):
-        self.m.renumber_layouts({2: 4, 4: 2}, {})
+        self.apply(self.m.renumber_layouts({2: 4, 4: 2}, {}, {}))
         self.assertFalse((self.layouts / "2.lua").exists())
         self.assertEqual((self.layouts / "4.lua").read_text(),
                          'hl.workspace_rule({ workspace = "4", layout = "scrolling" })\n')
@@ -238,13 +244,13 @@ class Files(unittest.TestCase):
     def test_a_desk_that_waits_for_its_unplugged_screen_keeps_that_with_its_new_number(self):
         (self.tmp / "screens").mkdir()
         record = self.tmp / "screens/monitor-workspaces-merged"
-        self.m.renumber_desks_of_unplugged_screens({4: 1}, {})
+        self.apply(self.m.renumber_desks_of_unplugged_screens({4: 1}, {}))
         self.assertFalse(record.exists())
         record.write_text("4\t12\tScreen B\n5\t13\tScreen B\n6\t14\tScreen B\n")
-        self.m.renumber_desks_of_unplugged_screens({4: 1, 1: 2, 6: 5}, {5: 3})
+        self.apply(self.m.renumber_desks_of_unplugged_screens({4: 1, 1: 2, 6: 5}, {5: 3}))
         self.assertEqual(record.read_text(), "1\t12\tScreen B\n5\t14\tScreen B\n")
         record.write_text("7\t12\tScreen B\n")
-        self.m.renumber_desks_of_unplugged_screens({6: 7}, {})
+        self.apply(self.m.renumber_desks_of_unplugged_screens({6: 7}, {}))
         self.assertEqual(record.read_text(), "", "desk 7 was gone, and the desk that has its number now is another")
 
     def test_a_desk_that_waits_for_its_unplugged_screen_is_followed_in_omarchy_4_6_too(self):
@@ -252,7 +258,7 @@ class Files(unittest.TestCase):
         folder.mkdir(parents=True)
         (folder / "workspaces").touch()
         (folder / "workspaces-merged").write_text("4\t12\tScreen B\n")
-        self.m.renumber_desks_of_unplugged_screens({4: 1}, {})
+        self.apply(self.m.renumber_desks_of_unplugged_screens({4: 1}, {}))
         self.assertEqual((folder / "workspaces-merged").read_text(), "1\t12\tScreen B\n")
 
 
@@ -378,6 +384,345 @@ class Pass(unittest.TestCase):
                 mock.patch.object(sys, "argv", ["ws-renumber", "--order", order, *(f"--delete={old}" for old in delete),
                                                  *(f"--add={new}" for new in add)]):
             self.m.main()
+
+    def recordings(self):
+        folder = self.m.SNAPSHOTS
+        folder.mkdir()
+        for number in (1, 2, 3):
+            (folder / f"ws{number}.json").write_text(json.dumps({
+                "workspace": number, "name": f"Original {number}", "windows": []}))
+        return folder
+
+    def run_with_hook(self, desks):
+        self.m.HOOKS.mkdir()
+        (self.m.HOOKS / self.m.HOOK_NAME).symlink_to(Path(__file__).with_name("renumber-hook").resolve())
+        environment = dict(HOME=str(self.tmp), XDG_RUNTIME_DIR=str(self.tmp), TEST_ROOT=str(SCRIPT.parents[2]),
+                           WS_LAYOUT_SNAPS=str(self.m.SNAPSHOTS))
+        with mock.patch.dict(os.environ, environment), mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
+            self.m.main()
+
+    def test_hook_can_read_a_layout_and_stash_under_the_pass_lock(self):
+        folder = self.recordings()
+        original = (folder / "ws1.json").read_bytes()
+        self.run_with_hook(StandInHyprland(False))
+        self.assertEqual((self.tmp / "barbarian-undo/first").read_bytes(), original)
+        self.m.report_order.assert_called_once_with({1: 2, 2: 1})
+
+    def test_hook_timeout_stops_before_live_moves_and_restores_autoreload(self):
+        desks = StandInHyprland(False)
+        self.recordings()
+        (self.tmp / "wait").touch()
+        run = self.m.subprocess.run
+
+        def short_timeout(command, **options):
+            self.assertEqual(command[:4], ["timeout", "-k", "2", "60"])
+            return run([*command[:3], "1", *command[4:]], **options)
+
+        with mock.patch.object(self.m.subprocess, "run", short_timeout), \
+             mock.patch.object(self.m, "set_autoreload_paused") as pause, \
+             self.assertRaisesRegex(self.m.Failure, "timed out"):
+            self.run_with_hook(desks)
+        self.assertEqual(pause.call_args_list, [mock.call(True), mock.call(False)])
+        self.assert_order(desks, range(1, 7))
+        self.assertIn("timed out", self.m.report_order.call_args.args[0]["message"])
+
+    def test_refused_hook_stops_without_taking_back_its_changes(self):
+        folder = self.recordings()
+        (self.tmp / "refuse").touch()
+        desks = StandInHyprland(False)
+        with self.assertRaisesRegex(self.m.Failure, "Hook refused"):
+            self.run_with_hook(desks)
+        self.assertEqual((folder / "ws1.json").read_text(), "hook edit\n")
+        self.assertIn("Original 2", (folder / "ws2.json").read_text())
+        self.assert_order(desks, range(1, 7))
+        self.assertIn("Hook refused", self.m.report_order.call_args.args[0]["message"])
+
+    def test_stash_takes_a_free_lock_in_a_late_hook_child(self):
+        folder = self.recordings()
+        (self.tmp / "cp").symlink_to(Path(__file__).with_name("check-stash-lock").resolve())
+        environment = dict(HOME=str(self.tmp), XDG_RUNTIME_DIR=str(self.tmp), WS_LAYOUT_SNAPS=str(folder),
+                           BARBARIAN_RENUMBER_LOCK=str(folder / ".arranging"), PATH=f"{self.tmp}:/usr/bin")
+        result = self.m.subprocess.run([SCRIPT.with_name("barbarian-stash"), "save", folder / "ws1.json", "first"],
+                                       env=environment, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_new_pass_after_refused_move_uses_only_the_new_order(self):
+        folder = self.recordings()
+        desks = StandInHyprland(False)
+        with mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
+            with mock.patch.object(self.m, "change_id", side_effect=self.m.Failure("move refused")), \
+                 self.assertRaisesRegex(self.m.Failure, "move refused"):
+                self.m.main()
+            self.assertIn("Original 2", (folder / "ws1.json").read_text())
+            sys.argv[-1] = "1,2,4,3,5,6"
+            self.m.main()
+        self.assert_order(desks, [1, 2, 4, 3, 5, 6])
+        self.m.report_order.assert_called_with({3: 4, 4: 3})
+
+    def test_interrupted_hook_pass_cannot_replay_against_new_desks(self):
+        folder = self.recordings()
+        self.m.HOOKS.mkdir()
+        (self.m.HOOKS / self.m.HOOK_NAME).symlink_to(Path(__file__).with_name("renumber-recordings").resolve())
+        desks = StandInHyprland(False)
+        with mock.patch.dict(os.environ, HOME=str(self.tmp), WS_LAYOUT_SNAPS=str(folder)), \
+             mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
+            with mock.patch.object(self.m, "change_id", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                self.m.main()
+            desks.names[1], desks.names[2] = desks.names[2], desks.names[1]
+            desks.windows[1], desks.windows[2] = desks.windows[2], desks.windows[1]
+            sys.argv[-1] = "1,2,3,4,5,6"
+            self.m.main()
+        self.assert_order(desks, [2, 1, 3, 4, 5, 6])
+        self.assertEqual(len((folder / "calls").read_text().splitlines()), 1)
+
+    def test_invalid_hook_output_is_replaced_from_the_original_recordings(self):
+        folder = self.recordings()
+        first, second = folder / "ws1.json", folder / "ws2.json"
+        desks = StandInHyprland(False)
+        original = first.read_bytes(), second.read_bytes()
+        for partial in ('{"workspace":', '{}', '{"workspace":1,"windows":{}}',
+                        '{"workspace":1,"windows":[{}]}', '{"windows":[],"workspace":2}'):
+            with self.subTest(partial=partial), mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+                 mock.patch.object(self.m, "run_hooks", side_effect=lambda *args: first.write_text(partial)), \
+                 mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
+                first.write_bytes(original[0])
+                second.write_bytes(original[1])
+                self.m.main()
+                self.assertIn("Original 2", first.read_text())
+                self.assertIn("Original 1", second.read_text())
+
+    def test_truncated_destination_keeps_the_other_half_of_the_hook_swap(self):
+        folder = self.recordings()
+        first, second = folder / "ws1.json", folder / "ws2.json"
+
+        def partial_hook(*args):
+            second.write_text(json.dumps({"workspace": 2, "windows": [], "name": "Hook edit"}))
+            first.write_text("{")
+
+        with mock.patch.object(self.m, "hyprctl", StandInHyprland(False).hyprctl), \
+             mock.patch.object(self.m, "run_hooks", partial_hook), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
+            self.m.main()
+        self.assertIn("Original 2", first.read_text())
+        self.assertIn("Hook edit", second.read_text())
+
+    def test_failed_staging_keeps_the_old_recording_and_moves_the_other_desk(self):
+        folder = self.recordings()
+        desks = StandInHyprland(False)
+        with mock.patch.object(os, "fsync", side_effect=[OSError("disk full"), None]), \
+             self.assertRaisesRegex(self.m.Failure, "ws1.json"):
+            self.renumber(desks, "2,1,3,4,5,6", True)
+        self.assertIn("Original 1", (folder / "ws2.json").read_text())
+        self.assertIn("Original 2", (folder / "previous-ws2.json").read_text())
+        self.assert_order(desks, [2, 1, 3, 4, 5, 6])
+
+    def test_unexpected_window_after_the_move_does_not_block_the_next_pass(self):
+        folder = self.recordings()
+        desks = StandInHyprland(False)
+        reload_desks = desks.reload
+
+        def move_one_window():
+            result = reload_desks()
+            desks.windows[4].append(desks.windows[3].pop())
+            return result
+
+        with mock.patch.object(desks, "reload", move_one_window), \
+             self.assertRaisesRegex(self.m.Failure, "windows on the wrong desk"):
+            self.renumber(desks, "2,1,3,4,5,6", True)
+        result = self.m.report_order.call_args.args[0]
+        self.assertEqual((result[1], result[2]), (2, 1))
+        self.assertIn("wrong desk", result["message"])
+        self.assertIn("0x3", desks.windows[4])
+
+    def test_a_missing_new_desk_is_reported_to_the_panel(self):
+        desks = StandInHyprland(False)
+        with mock.patch.object(self.m, "make_desks"), self.assertRaisesRegex(self.m.Failure, "was not made"):
+            self.renumber(desks, "1,2,3,4,5,6,7", True, add=["7:New"])
+        self.assertIn("was not made", self.m.report_order.call_args.args[0]["message"])
+
+    def test_recordings_follow_a_swap_and_pending_changes_use_final_numbers(self):
+        folder = self.recordings()
+        for path in folder.glob("ws*.json"):
+            path.chmod(0o600)
+        previous = os.umask(0o022)
+        try:
+            self.renumber(StandInHyprland(False), "2,1,3,4,5,6", True)
+        finally:
+            os.umask(previous)
+        for old, new in ((1, 2), (2, 1)):
+            data = json.loads((folder / f"ws{new}.json").read_text())
+            self.assertEqual((data["workspace"], data["name"]), (new, f"Original {old}"))
+            self.assertEqual((folder / f"ws{new}.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.m.report_order.call_args.args[0][1], 2)
+
+    def test_deleted_recording_survives_outside_the_live_set(self):
+        folder = self.recordings()
+        self.renumber(StandInHyprland(False), "1,3,4,5,6", True, delete=["2:1"])
+        self.assertEqual(json.loads((folder / "ws2.json").read_text())["name"], "Original 3")
+        self.assertFalse((folder / "ws3.json").exists())
+        self.assertTrue(any("Original 2" in p.read_text() for p in folder.glob("displaced-*.json")))
+        self.assertIsNone(self.m.report_order.call_args.args[0][2])
+
+    def test_hook_owns_rewritten_launches_and_archives_deleted_recordings_once(self):
+        folder = self.recordings()
+        self.m.HOOKS.mkdir()
+        (self.m.HOOKS / self.m.HOOK_NAME).symlink_to(Path(__file__).with_name("renumber-recordings").resolve())
+        for number in (1, 2, 3):
+            data = {"workspace": number, "name": f"Original {number}", "windows": [
+                {"class": "Browser", "launch": f"chrome-profile-window {option}'Sample profile' {number}"} for option in ("", "--no-tile ")]}
+            (folder / f"ws{number}.json").write_text(json.dumps(data))
+        desks = StandInHyprland(False)
+        with mock.patch.dict(os.environ, HOME=str(self.tmp), WS_LAYOUT_SNAPS=str(folder)), \
+             mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "3,1,4,5,6", "--delete", "2:1"]):
+            self.m.main()
+        self.assertEqual(len((folder / "calls").read_text().splitlines()), 1)
+        for old, new in ((1, 2), (3, 1)):
+            path = folder / f"ws{new}.json"
+            data = json.loads(path.read_text())
+            self.assertEqual((data["name"], data["workspace"]), (f"Original {old}", new))
+            self.assertEqual([window["launch"] for window in data["windows"]],
+                             [f"chrome-profile-window {option}'Sample profile' {new}" for option in ("", "--no-tile ")])
+            self.assertEqual(path.read_text(), json.dumps(data) + "\n")
+        self.assertFalse((folder / "ws3.json").exists())
+        self.assertIn("Original 2", (folder / ".deleted/ws2-123.json").read_text())
+        self.assertEqual(list(folder.glob("displaced-*.json")), [])
+
+    def test_failed_pin_after_hook_still_moves_desks_and_preserves_hook_output(self):
+        folder = self.recordings()
+        self.m.HOOKS.mkdir()
+        (self.m.HOOKS / self.m.HOOK_NAME).symlink_to(Path(__file__).with_name("renumber-recordings").resolve())
+        pins = self.m.BACKGROUNDS / "color"
+        pins.mkdir(parents=True)
+        (pins / "ws1.png").symlink_to("picture.png")
+        desks = StandInHyprland(False)
+        replace = os.replace
+
+        def reject_pin(source, target):
+            if Path(target).name == "ws2.png":
+                raise OSError("no space")
+            replace(source, target)
+
+        with mock.patch.dict(os.environ, HOME=str(self.tmp), WS_LAYOUT_SNAPS=str(folder)), \
+             mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
+            with mock.patch.object(os, "replace", reject_pin), self.assertRaisesRegex(self.m.Failure, "ws2.png"):
+                self.m.main()
+        self.assertIn("Original 1", (folder / "ws2.json").read_text())
+        self.assertEqual(len((folder / "calls").read_text().splitlines()), 1)
+        self.assertEqual(os.readlink(pins / "unplaced-ws2.png"), "picture.png")
+        self.assert_order(desks, [2, 1, 3, 4, 5, 6])
+        result = self.m.report_order.call_args.args[0]
+        self.assertEqual(result[1], 2)
+        self.assertIn("ws2.png", result["message"])
+
+    def test_hook_owns_an_in_place_edit_while_unhandled_recordings_still_move(self):
+        folder = self.recordings()
+        first = folder / "ws1.json"
+        edited = json.dumps(dict(workspace=1, name="Hook", windows=[]))
+        desks = StandInHyprland(False)
+        with mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(self.m, "run_hooks", side_effect=lambda *args: first.write_text(edited)), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "4,3,2,1,5,6"]):
+            self.m.main()
+        self.assertEqual(first.read_text(), edited)
+        self.assertFalse((folder / "ws4.json").exists())
+        self.assertIn("Original 3", (folder / "ws2.json").read_text())
+        self.assertIn("Original 2", (folder / "ws3.json").read_text())
+
+    def test_new_hook_recording_preserves_the_displaced_original(self):
+        folder = self.recordings()
+        first = folder / "ws1.json"
+        replacement = first.with_suffix(".new")
+        replacement.write_bytes(first.read_bytes())
+        identity = replacement.stat().st_ino
+        with mock.patch.object(self.m, "hyprctl", StandInHyprland(False).hyprctl), \
+             mock.patch.object(self.m, "run_hooks", side_effect=lambda *args: replacement.replace(first)), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
+            self.m.main()
+        self.assertEqual(first.stat().st_ino, identity)
+        self.assertFalse((folder / "ws2.json").exists())
+        self.assertIn("Original 2", (folder / "displaced-ws2.json").read_text())
+
+    def test_hook_that_already_swapped_files_does_not_swap_them_back(self):
+        folder = self.recordings()
+        first, second = folder / "ws1.json", folder / "ws2.json"
+
+        def hook(*args):
+            one, two = json.loads(first.read_text()), json.loads(second.read_text())
+            first.write_text(json.dumps(two | {"workspace": 1}))
+            second.write_text(json.dumps(one | {"workspace": 2}))
+
+        with mock.patch.object(self.m, "hyprctl", StandInHyprland(False).hyprctl), \
+             mock.patch.object(self.m, "run_hooks", hook), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
+            self.m.main()
+        self.assertEqual(first.read_text(), json.dumps({"workspace": 1, "name": "Original 2", "windows": []}))
+
+    def test_failed_replace_without_hooks_keeps_other_files_and_moves_desks(self):
+        self.recordings()
+        theme = self.m.BACKGROUNDS / "color"
+        theme.mkdir(parents=True)
+        (theme / "ws1.png").symlink_to("first.png")
+        self.m.LAYOUTS.mkdir()
+        (self.m.LAYOUTS / "1.lua").write_text('workspace = "1"')
+        index = self.m.BACKGROUNDS / "auto-index"
+        index.write_text("1 3\n")
+        replace = os.replace
+        failures = []
+
+        def fail_once(source, target):
+            if Path(target).name == "ws2.json" and not failures:
+                failures.append(target)
+                raise OSError("no space")
+            replace(source, target)
+
+        desks = StandInHyprland(False)
+        with mock.patch.object(os, "replace", fail_once), mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]), \
+             self.assertRaisesRegex(self.m.Failure, "ws2.json"):
+            self.m.main()
+        self.assertEqual(os.readlink(theme / "ws2.png"), "first.png")
+        self.assertIn("2 3", index.read_text())
+        self.assertEqual((self.m.LAYOUTS / "2.lua").read_text(), 'workspace = "2"')
+        self.assertIn("Original 2", (self.m.SNAPSHOTS / "ws1.json").read_text())
+        self.assertIn("Original 1", (self.m.SNAPSHOTS / "unplaced-ws2.json").read_text())
+        self.assertFalse((self.m.SNAPSHOTS / "ws2.json").exists())
+        self.assert_order(desks, [2, 1, 3, 4, 5, 6])
+
+    def test_file_error_still_reaches_the_panel_if_a_move_also_fails(self):
+        self.recordings()
+        with mock.patch.object(os, "replace", side_effect=OSError("read only")), \
+             mock.patch.object(self.m, "change_id", side_effect=self.m.Failure("move refused")), \
+             self.assertRaisesRegex(self.m.Failure, "move refused"):
+            self.renumber(StandInHyprland(False), "2,1,3,4,5,6", True)
+        message = self.m.report_order.call_args.args[0]["message"]
+        self.assertIn("move refused", message)
+        self.assertIn("ws1.json", message)
+        self.assertIn("ws2.json", message)
+
+    def test_prepares_all_replacements_after_hooks_and_before_installing_any(self):
+        folder = self.recordings()
+        events = []
+        replace = os.replace
+
+        def install(source, target):
+            events.append("replace")
+            self.assertEqual(Path(source).parent, Path(target).parent)
+            self.assertIn("Original", Path(source).read_text())
+            replace(source, target)
+
+        with mock.patch.object(self.m, "run_hooks", side_effect=lambda *args: events.append("hook")), \
+             mock.patch.object(os, "fsync", side_effect=lambda *args: events.append("flush")), \
+             mock.patch.object(os, "replace", install), \
+             mock.patch.object(self.m, "hyprctl", StandInHyprland(False).hyprctl), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
+            self.m.main()
+        self.assertEqual(events, ["hook", "flush", "flush", "replace", "replace"])
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), [".arranging", "ws1.json", "ws2.json", "ws3.json"])
 
     def assert_order(self, desks, order):
         self.assertEqual(desks.names, {n: f"desk {old}" for n, old in enumerate(order, 1)})

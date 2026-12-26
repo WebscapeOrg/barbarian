@@ -13,6 +13,14 @@ set -euo pipefail
 
 STASH="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/barbarian-undo"
 mkdir -p "$STASH"
+folder="${WS_LAYOUT_SNAPS:-$HOME/.config/omarchy/workspace-layout/snapshots}"
+mkdir -p "$folder"
+exec 9>>"$folder/.arranging"
+if [[ "${BARBARIAN_RENUMBER_LOCK:-}" == "$folder/.arranging" ]]; then
+  flock -xn 9 || [ "$?" = 1 ]
+else
+  flock -x 9
+fi
 
 case "${1:-}" in
   save)
@@ -22,7 +30,10 @@ case "${1:-}" in
     ;;
   put)
     key="${2:?usage: barbarian-stash put <key> <file>}"; file="${3:?}"
-    if [ -e "$STASH/$key" ]; then mkdir -p "$(dirname "$file")"; cp -- "$STASH/$key" "$file"
+    if [ -e "$STASH/$key" ]; then
+      temporary=$(mktemp "$folder/.restore-XXXXXX")
+      cp -- "$STASH/$key" "$temporary"
+      mv -f -- "$temporary" "$file"
     elif [ -e "$STASH/$key.absent" ]; then rm -f -- "$file"
     else echo "barbarian-stash: nothing stashed as $key" >&2; exit 1; fi
     ;;

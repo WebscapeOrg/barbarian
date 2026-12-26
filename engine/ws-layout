@@ -71,6 +71,7 @@ HOME = os.path.expanduser("~")
 # WS_LAYOUT_SNAPS points the tool at another recordings directory — for tests, never for real use.
 SNAP_DIR = os.environ.get("WS_LAYOUT_SNAPS") or os.path.join(HOME, ".config/omarchy/workspace-layout/snapshots")
 ATTACH_DIR = os.path.join(HOME, ".config/omarchy/workspace-layout")
+RENUMBER_LOCK = os.environ.pop("BARBARIAN_RENUMBER_LOCK", None)
 
 # How long to wait for a launched app to put a window up before giving up on it and moving on.
 # Chrome from cold and NoMachine connecting are the slow ones; both are well inside this.
@@ -821,7 +822,12 @@ def restore_floats(ws, floats, say):
 def arranging():
     os.makedirs(SNAP_DIR, exist_ok=True)
     with open(os.path.join(SNAP_DIR, ".arranging"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        inherited = RENUMBER_LOCK == lock.name
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if inherited else 0))
+        except BlockingIOError:
+            if not inherited:
+                raise
         yield
 
 
@@ -1583,6 +1589,7 @@ def fill(token, launch, match, name):
     return 0
 
 
+@arranging()
 def forget(token):
     """Take the window a placeholder stands in for out of its desk's recording, then close the
     placeholder — the desk closes over the gap, and the next HYPER+R no longer expects it."""
@@ -1678,6 +1685,7 @@ def not_back_card(desk, skipped, failed):
     return f"Barbarian could not reopen {window_names(skipped + failed)} on {desk}", " ".join(reasons)
 
 
+@arranging()
 def show(ws):
     path = snap_path(ws)
     if not os.path.exists(path):
@@ -2025,6 +2033,7 @@ def desk_model(ws, name, all_clients, g):
             "splits": splits, "floating": floating, "extra": extra}
 
 
+@arranging()
 def desks_json():
     wss = sorted((w for w in query("workspaces") if w["id"] >= 1),
                  key=lambda w: w["id"])
@@ -2049,6 +2058,7 @@ def desks_json():
     }
 
 
+@arranging()
 def edit(ws, op, args):
     """One change to a desk's recording, then the whole model again for the panel to redraw."""
     path = snap_path(ws)
@@ -2130,6 +2140,13 @@ def focus_window(address):
 
 
 def reseat(ws, klass):
+    if arranging_now():
+        return 0
+    with arranging():
+        return reseat_locked(ws, klass)
+
+
+def reseat_locked(ws, klass):
     """A reopened window returns to its recorded place (Dave, 2026-11-14, C-139; the machine's
     window-open listener calls this with the desk and the class). The arrange-only half of a
     restore: every recorded window PRESENT on the desk is re-tiled into its recorded spot.
@@ -2196,8 +2213,6 @@ def reseat(ws, klass):
     except OSError:
         pass
 
-    if arranging_now():
-        return 0
     assigned = assign(steps, live)
     if not assigned:
         return 0
@@ -2217,8 +2232,7 @@ def reseat(ws, klass):
 
     # The float-and-retile walk of rebuild(), for the PRESENT windows only: a step whose
     # window is missing is stepped over, never opened, never given a placeholder.
-    with arranging():
-        return _reseat_walk(ws, steps, assigned, focused_address)
+    return _reseat_walk(ws, steps, assigned, focused_address)
 
 
 def _reseat_walk(ws, steps, assigned, focused_address):

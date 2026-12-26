@@ -1148,5 +1148,15 @@ class EqualColumns(unittest.TestCase):
         self.assertEqual([w["floating"] for w in self.windows], [False, False, False, True])
 
 
+
+class RenumberGuard(unittest.TestCase):
+    def test_layout_takes_a_free_lock_in_a_late_hook_child(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(engine, "SNAP_DIR", directory), \
+             mock.patch.object(engine, "RENUMBER_LOCK", os.path.join(directory, ".arranging")):
+            with engine.arranging():
+                self.assertTrue(engine.arranging_now())
+            self.assertFalse(engine.arranging_now())
+
+
 if __name__ == "__main__":
     unittest.main()

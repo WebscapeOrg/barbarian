@@ -68,11 +68,30 @@ reaches it. `plugin/bin/ws-renumber` does it in one pass after the panel closes:
   desk its windows went to) and one `add:NEW:NAME` per new desk (`add:NEW` when it has no name).
   That is where a machine's own config — the desk table, window rules that name a desk by
   number, scripts that open things on a desk — follows along. A hook that exits non-zero stops
-  the whole pass with nothing changed;
+  the pass before any live desk moves. Each hook has 60 seconds to finish.
+  Synchronous layout and Undo commands in a hook share the pass's lock through
+  `BARBARIAN_RENUMBER_LOCK`. Keep them in the foreground. Earlier hooks may
+  already have changed machine files.
 - a new desk is made last, once the others have their numbers: by the config reload, where a
   hook wrote it into the config, or otherwise as a persistent workspace that lasts until
   Hyprland next reloads its config (with nowhere to write it down, an empty desk cannot outlive
   that).
+
+The layout engine and Undo share the renumber tool's recording lock.
+A command started by a hook takes the lock itself if the pass has ended.
+A hook owns the recordings it moves, replaces, edits or archives, including
+the workspace numbers and launch commands. If a hook leaves an invalid
+recording, Barbarian uses the original data for the destination instead.
+Other deleted or displaced recordings survive as `displaced-*.json`.
+
+After the hooks finish, Barbarian prepares each new file beside its target,
+then replaces the files individually and moves the desks. A failed replacement
+leaves the prepared file under `unplaced-*`. Old files that need to be set
+aside are kept under `previous-*`. Check the files named in the notification
+before restoring those desks. The panel shows the error and uses confirmed
+desk numbers for pending restores. If the completion message is lost, the
+panel waits for the lock and reports that it could not confirm the order.
+Opening either panel or starting another pass never repeats or undoes a move.
 
 Which workspaces are desks: the persistent ones when the Hyprland config declares any, otherwise
 every workspace from 1 to 10 that exists. A config that declares persistent desks would put them

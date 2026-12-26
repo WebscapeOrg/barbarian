@@ -1,0 +1,31 @@
+set -eu
+python3 -B - "$@" <<'PY'
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+folder = Path(os.environ["WS_LAYOUT_SNAPS"])
+with (folder / "calls").open("a") as calls:
+    print(*sys.argv[1:], file=calls)
+pending = {}
+for argument in sys.argv[1:]:
+    action, old, new = argument.split(":")
+    source = folder / f"ws{old}.json"
+    if not source.exists():
+        continue
+    if action == "delete":
+        (folder / ".deleted").mkdir(exist_ok=True)
+        source.rename(folder / ".deleted" / f"ws{old}-123.json")
+    elif action == "move":
+        pending[new] = source.rename(folder / f"spare-{old}")
+for number, path in pending.items():
+    record = json.loads(path.read_text())
+    record["workspace"] = int(number)
+    for window in record["windows"]:
+        window["launch"] = re.sub(r"(chrome-profile-window (?:--no-tile )?'[^']+' )\d+",
+                                  lambda match: match[1] + number, window["launch"])
+    path.write_text(json.dumps(record) + "\n")
+    path.rename(folder / f"ws{number}.json")
+PY

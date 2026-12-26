@@ -221,8 +221,10 @@ class PanelActions(unittest.TestCase):
         source = (ROOT / "plugin" / name).read_text()
         bodies, _ = scan_source(source)
         script = "const assert = require('node:assert/strict')\n"
+        wanted = set(functions.split())
         for function, params, body in bodies:
-            if function in functions.split():
+            if function in wanted:
+                wanted.remove(function)
                 script += f"function {function}({','.join(params)}) {{ {body} }}\n"
         if handler:
             start = source.index("{", source.index(handler))
@@ -313,6 +315,56 @@ class PanelActions(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("4 passed", result.stdout)
+
+
+    def test_opening_either_panel_only_reads_the_desk_order(self):
+        self.exercise("Panel.qml", "", """
+          let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag
+          let confirmOpen, confirmAction, gestureState, changeDepth, undoNote, dirty, cancelled, motto = 0
+          let readProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move'
+          handle()
+          assert.ok(!readProc.command.includes('move'))
+          assert.match(readProc.command[2], /hyprctl workspaces/)
+        """, "onOpenedChanged:")
+        self.exercise("Reptile.qml", "load", """
+          let readProc = {}, tool = 'layout', renumberScript = 'move'
+          load()
+          assert.deepEqual(readProc.command, ['sh', '-c', 'layout desks'])
+        """)
+
+    def test_panel_releases_the_wait_after_a_missed_completion_message(self):
+        self.exercise("Panel.qml", "checkDeskOrder", """
+          let pendingOrder = ['move'], orderWait = {}
+          let reptilePanel = {renumbering: true, dirtyList: [2]}, snapDir = 'snapshots', root = {}
+          checkDeskOrder()
+          assert.equal(orderWait.running, undefined)
+          pendingOrder = []
+          checkDeskOrder()
+          assert.deepEqual(orderWait.command, ['flock', '-x', 'snapshots/.arranging', 'true'])
+          assert.equal(orderWait.running, true)
+          handle()
+          assert.equal(reptilePanel.renumbering, false)
+          assert.deepEqual(reptilePanel.dirtyList, [2])
+        """, "id: orderWait")
+
+    def test_panel_shows_the_job_message_with_the_confirmed_mapping(self):
+        self.exercise("Panel.qml", "renumbered", """
+          let root = {}, result, reptilePanel = {remapDesks(mapping) { result = mapping }}
+          renumbered(JSON.stringify({1: 2, message: "Could not move ws2.json."}))
+          assert.equal(result[1], 2)
+          assert.equal(root.deskError, "Could not move ws2.json.")
+          renumbered("{}")
+          assert.equal(root.deskError, "")
+        """)
+
+    def test_pending_restores_follow_actual_desk_moves(self):
+        self.exercise("Reptile.qml", "remapDesks", """
+          let dirtyList = [1,3,5], desk = 1, renumbering = true, opened = false
+          remapDesks({"1": 2, "2": 1, "3": null})
+          assert.deepEqual(dirtyList, [2,5])
+          assert.equal(desk, 2)
+          assert.equal(renumbering, false)
+        """)
 
 
 if __name__ == "__main__":
