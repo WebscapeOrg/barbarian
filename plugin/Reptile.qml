@@ -303,12 +303,30 @@ Panel {
     actProc.running = true
   }
   // The floppy: record the desk as it is right now (HYPER+S from here), then redraw.
+  property int savingDesk: 0
+
   function saveNow() {
     if (desk === 0 || busy) return
     busy = true
-    clearDirty(desk)
-    editProc.command = ["sh", "-c", tool + " snapshot --quiet " + desk + " >/dev/null 2>&1; " + tool + " desks"]
-    editProc.running = true
+    savingDesk = desk
+    saveProc.command = ["sh", "-c", tool + " snapshot --quiet " + desk]
+    saveProc.running = true
+  }
+
+  function saveFinished(status, error) {
+    busy = false
+    if (status !== 0) {
+      loadError = error.trim() || "Could not save this desk."
+      return
+    }
+    clearDirty(savingDesk)
+    load()
+  }
+
+  Process {
+    id: saveProc
+    stderr: StdioCollector { id: saveError; waitForEnd: true }
+    onExited: function(status) { root.saveFinished(status, saveError.text) }
   }
 
   onOpenedChanged: {
@@ -324,8 +342,11 @@ Panel {
 
   Process {
     id: readProc
-    stdout: StdioCollector {
-      onStreamFinished: root.takeModel(text)
+    stdout: StdioCollector { id: deskOutput; waitForEnd: true }
+    stderr: StdioCollector { id: deskError; waitForEnd: true }
+    onExited: function(status) {
+      if (status === 0) root.takeModel(deskOutput.text)
+      else root.loadError = deskError.text.trim() || "Could not read the desk recordings."
     }
   }
 
@@ -354,7 +375,7 @@ Panel {
     function onRawEvent(event) {
       if (!event || event.name !== "workspacev2") return
       var id = parseInt(String(event.data).split(",")[0], 10)
-      if (isNaN(id) || !root.isDirty(id) || visitProc.running) return
+      if (isNaN(id) || (saveProc.running && id === root.savingDesk) || !root.isDirty(id) || visitProc.running) return
       root.clearDirty(id)
       visitProc.command = ["sh", "-c", root.tool + " restore --on-visit " + id]
       visitProc.running = true

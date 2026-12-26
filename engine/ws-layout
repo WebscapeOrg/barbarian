@@ -427,9 +427,32 @@ def window_matches(c, w, exact):
 PLACEHOLDER_TIMEOUT = 5.0
 
 
+def query(name):
+    result = subprocess.run(["hyprctl", name, "-j"], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f"Could not read {name} from Hyprland.")
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        raise ValueError(f"Invalid {name} response from Hyprland.") from None
+    if name == "activeworkspace":
+        if isinstance(data, dict) and type(data.get("id")) is int and data["id"] > 0:
+            return data
+    elif isinstance(data, list) and all(isinstance(item, dict) for item in data):
+        if name != "workspaces" or all(type(w.get("id")) is int and isinstance(w.get("name"), str)
+                                       for w in data):
+            return data
+    raise ValueError(f"Invalid {name} response from Hyprland.")
+
+
 def clients():
-    found = json.loads(sh("hyprctl clients -j") or "[]")
+    found = query("clients")
     for c in found:
+        if (not isinstance(c.get("workspace"), dict) or type(c["workspace"].get("id")) is not int
+                or not isinstance(c.get("class"), str) or not isinstance(c.get("title"), str)
+                or not isinstance(c.get("address"), str) or not isinstance(c.get("floating"), bool)
+                or any(not isinstance(c.get(key), list) or len(c[key]) != 2 for key in ("at", "size"))):
+            raise ValueError("Invalid window details from Hyprland.")
         stand_in = PLACEHOLDER_TITLE.match(c.get("title", "")) if c.get("class") == PLACEHOLDER_CLASS else None
         if stand_in:
             c["class"], c["placeholder"], c["title"] = stand_in.group(1), stand_in.group(2), stand_in.group(3) or ""
@@ -437,7 +460,7 @@ def clients():
 
 
 def active_ws():
-    return json.loads(sh("hyprctl activeworkspace -j") or "{}").get("id", 1)
+    return query("activeworkspace")["id"]
 
 
 def on_ws(ws):
@@ -484,7 +507,7 @@ def snap_path(ws):
 
 
 def ws_name(ws):
-    return next((w["name"] for w in json.loads(sh("hyprctl workspaces -j") or "[]")
+    return next((w["name"] for w in query("workspaces")
                  if w["id"] == ws), str(ws))
 
 
@@ -679,7 +702,11 @@ FLOAT_TOLERANCE = 0.02      # of the screen; a window moved by hand inside this 
 def floating_on(ws):
     """The floating windows a recording may hold: no dialogs, no seats, no quick-app guests, no
     link windows."""
-    desk = without_links(on_ws(ws))
+    return recordable_floats(on_ws(ws))
+
+
+def recordable_floats(windows):
+    desk = without_links(windows)
     tiled = {app_identity(c) for c in desk if not c["floating"]}
     # A placeholder standing in for a floating window is read as that window (`clients`), so it
     # belongs in this list: the next restore finds its place kept rather than making a second one.
@@ -790,8 +817,20 @@ def restore_floats(ws, floats, say):
     return opened, unopenable, moved
 
 
+@contextlib.contextmanager
+def arranging():
+    os.makedirs(SNAP_DIR, exist_ok=True)
+    with open(os.path.join(SNAP_DIR, ".arranging"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@arranging()
 def take_snapshot(ws):
-    wins = by_position(tiled_on(ws))
+    if ws is None:
+        ws = active_ws()
+    desk = on_ws(ws)
+    wins = by_position(c for c in desk if not c["floating"])
     # An empty desk is a layout too (Dave, 2026-09-02: saving it as empty "would be WAI") — the
     # recording says "nothing belongs here", and HYPER+R then closes whatever has wandered in.
     name = ws_name(ws)
@@ -811,7 +850,7 @@ def take_snapshot(ws):
                 offer[id(s["win"])] = how["offer"]
             if how.get("said"):
                 runs.append(how["said"])
-    floats = [float_record(c, ws, desk_geometry()) for c in floating_on(ws)]
+    floats = [float_record(c, ws, desk_geometry()) for c in recordable_floats(desk)]
     record = {
         "workspace": ws,
         "name": name,
@@ -875,10 +914,8 @@ def terminals_will(runs):
 
 
 def write_record(record):
-    os.makedirs(SNAP_DIR, exist_ok=True)
-    with open(snap_path(record["workspace"]), "w") as f:
-        json.dump(record, f, indent=2)
-        f.write("\n")
+    body = json.dumps(record, indent=2) + "\n"
+    features.atomic_write(snap_path(record["workspace"]), body)
 
 
 def record_from_steps(ws, name, steps, floats=()):
@@ -1317,9 +1354,18 @@ def stand_on(ws):
 def read_record(path):
     try:
         with open(path) as stream:
-            return without_recorded_links(json.load(stream))
+            record = json.load(stream)
+        if not isinstance(record, dict) or not isinstance(record.get("windows"), list):
+            raise ValueError
+        for win in record["windows"] + (record.get("floating") or []):
+            if not isinstance(win["class"], str):
+                raise ValueError
+        tree_from_steps(steps_of(record))
+        return without_recorded_links(record)
     except FileNotFoundError:
         return None
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+        raise ValueError(f"Could not read recording {os.path.basename(path)}.") from error
 
 
 def without_recorded_links(record):
@@ -1346,7 +1392,10 @@ def can_reopen(win, ws):
     return features.enabled("open_apps" if launch else "placeholders")
 
 
+@arranging()
 def restore(ws, automatic=False, on_visit=False):
+    if ws is None:
+        ws = active_ws()
     if not features.enabled("restore_layouts"):
         print("Layout restoration is off in Reptile → Features.")
         return 0
@@ -1378,8 +1427,7 @@ def restore(ws, automatic=False, on_visit=False):
     if ANNOUNCE:
         say()
     try:
-        with arranging():
-            return _restore(ws, name, steps_of(record), record.get("floating") or [], desk, say)
+        return _restore(ws, name, steps_of(record), record.get("floating") or [], desk, say)
     finally:
         if shown[0]:
             card_down()
@@ -2004,7 +2052,7 @@ def desk_model(ws, name, all_clients, g):
 
 
 def desks_json():
-    wss = sorted((w for w in json.loads(sh("hyprctl workspaces -j") or "[]") if w["id"] >= 1),
+    wss = sorted((w for w in query("workspaces") if w["id"] >= 1),
                  key=lambda w: w["id"])
     all_clients = clients()
     g = desk_geometry()
@@ -2084,36 +2132,15 @@ def _leaf_nodes(node):
     return [node] if node[0] == "leaf" else _leaf_nodes(node[1]) + _leaf_nodes(node[2])
 
 
-@contextlib.contextmanager
-def arranging():
-    """One arranger at a time on a machine (Enterprise's live finding, hobnob #14486): a
-    restore can be minutes long — opening windows, waiting for them — and a reseat that
-    walks the same desk mid-restore floats and re-tiles under it. Every path that ARRANGES a
-    desk (restore's whole run, reseat's walk) holds this lock for its duration."""
-    fd = None
-    try:
-        fd = open(os.path.join(SNAP_DIR, ".arranging"), "a")
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        if fd is not None:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            fd.close()
-
-
 def arranging_now():
-    """Is an arrange already running? reseat asks this and SKIPS — queueing behind a restore
-    would re-float windows the restore is still placing, and the next window open retries."""
     try:
-        fd = open(os.path.join(SNAP_DIR, ".arranging"), "a")
-    except OSError:
-        return False
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+        with open(os.path.join(SNAP_DIR, ".arranging"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+    except BlockingIOError:
         return True
-    fcntl.flock(fd, fcntl.LOCK_UN)
-    return False
+    except FileNotFoundError:
+        return False
 
 
 def focus_window(address):
@@ -2261,6 +2288,17 @@ def _reseat_walk(ws, steps, assigned, focused_address):
 
 
 def main():
+    try:
+        return command()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"ws-layout: {error}", file=sys.stderr)
+        if ANNOUNCE:
+            card("Barbarian could not complete the layout change", str(error))
+            card_down()
+        return 1
+
+
+def command():
     global ANNOUNCE
     if len(sys.argv) >= 2 and sys.argv[1] == "features":
         return features.command(sys.argv[2:])
@@ -2300,10 +2338,12 @@ def main():
     if sys.argv[1] == "columns":
         want = int(sys.argv[2]) if len(sys.argv) > 2 else None
         return columns(active_ws(), want)
-    ws = int(sys.argv[2]) if len(sys.argv) > 2 else active_ws()
+    ws = int(sys.argv[2]) if len(sys.argv) > 2 else None
     if sys.argv[1] == "restore":
         return restore(ws, automatic=automatic, on_visit=on_visit)
-    return {"snapshot": take_snapshot, "show": show}[sys.argv[1]](ws)
+    if sys.argv[1] == "snapshot":
+        return take_snapshot(ws)
+    return show(ws if ws is not None else active_ws())
 
 
 if __name__ == "__main__":

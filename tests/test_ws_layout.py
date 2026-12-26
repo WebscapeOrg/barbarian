@@ -344,8 +344,7 @@ class SkylarkRestoration(unittest.TestCase):
                        "at": [12, 40], "size": [800, 800], "floating": False}
 
     def test_recording_skylark_saves_a_launcher_without_the_warning(self):
-        with mock.patch.object(engine, "tiled_on", return_value=[self.window]), \
-             mock.patch.object(engine, "floating_on", return_value=[]), \
+        with mock.patch.object(engine, "on_ws", return_value=[self.window]), \
              mock.patch.object(engine, "ws_name", return_value="Messaging"), \
              mock.patch.object(engine, "write_record") as write, \
              mock.patch.object(engine, "ANNOUNCE", True), \
@@ -614,8 +613,7 @@ class LinkWindows(unittest.TestCase):
     def test_a_tiled_link_window_is_pruned_from_a_recording(self):
         gmail = self.win("0xmail", self.GMAIL, False, size=(500, 1000))
         link = self.win("0xlink", self.LINK, False, at=(510, 0), size=(490, 1000))
-        with mock.patch.object(engine, "tiled_on", return_value=[gmail, link]), \
-             mock.patch.object(engine, "floating_on", return_value=[]), \
+        with mock.patch.object(engine, "on_ws", return_value=[gmail, link]), \
              mock.patch.object(engine, "ws_name", return_value="Mail"), \
              mock.patch.object(engine, "write_record") as write, \
              mock.patch.object(engine, "ANNOUNCE", False), \
@@ -1019,6 +1017,63 @@ class RestoreSelection(unittest.TestCase):
         placeholder = dict(real, title="Old title", address="0x2", placeholder="abcdef")
         self.assertEqual(engine.assign([{"win": placeholder}], [placeholder, real]), {0: real})
         self.assertEqual(engine.match_floats([placeholder], [placeholder, real]), {0: real})
+
+
+class RecordingSafety(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.enterContext(mock.patch.object(engine, "SNAP_DIR", temporary.name))
+        self.enterContext(mock.patch.object(engine, "ANNOUNCE", False))
+        self.path = pathlib.Path(engine.snap_path(1))
+        self.original = '{"workspace":1,"windows":[{"class":"editor","at":[0,0],"size":[200,100]}]}'
+        self.path.write_text(self.original)
+
+    def test_bad_queries_never_replace_a_recording_or_close_a_window(self):
+        answers = {"activeworkspace": '{"id":1}', "workspaces": '[{"id":1,"name":"Desk"}]', "clients": "[]"}
+        for query, status, output in [("activeworkspace", 1, '{"id":1}'), ("activeworkspace", 0, "{}"),
+                                      ("clients", 1, "[]"), ("clients", 0, ""), ("clients", 0, "{}"),
+                                      ("clients", 0, "[{}]"), ("workspaces", 0, "broken")]:
+            def reply(command, **kwargs):
+                key = command.split()[1] if isinstance(command, str) else command[1]
+                return mock.Mock(returncode=status if key == query else 0,
+                                 stdout=output if key == query else answers[key])
+
+            with self.subTest(query=query, output=output), mock.patch.object(engine.subprocess, "run", reply), \
+                 mock.patch.object(engine, "dispatch") as dispatch, contextlib.redirect_stderr(io.StringIO()), \
+                 mock.patch.object(sys, "argv", ["ws-layout", "snapshot", "--quiet"]):
+                self.assertEqual(engine.main(), 1)
+                self.assertEqual(self.path.read_text(), self.original)
+                if query != "workspaces":
+                    sys.argv[1] = "restore"
+                    self.assertEqual(engine.main(), 1)
+                    dispatch.assert_not_called()
+
+    def test_empty_snapshot_reads_clients_once_under_lock(self):
+        observed = []
+
+        def windows(ws):
+            observed.append(engine.arranging_now())
+            return []
+
+        with mock.patch.object(engine, "on_ws", windows), mock.patch.object(engine, "ws_name", return_value="Desk"):
+            self.assertEqual(engine.take_snapshot(1), 0)
+        self.assertEqual(observed, [True])
+        self.assertEqual(json.loads(self.path.read_text())["windows"], [])
+
+    def test_failed_replace_preserves_previous_bytes(self):
+        with mock.patch.object(os, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            engine.write_record({"workspace": 1, "windows": []})
+        self.assertEqual(self.path.read_text(), self.original)
+
+    def test_damaged_recording_reports_which_file_without_restoring(self):
+        for text in ("{", "{}", "null", '{"windows":[{}]}'):
+            self.path.write_text(text)
+            with mock.patch.object(sys, "argv", ["ws-layout", "restore", "--quiet", "1"]), \
+                 mock.patch.object(engine, "_restore") as restore, contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(engine.main(), 1)
+                self.assertIn("ws1.json", error.getvalue())
+                restore.assert_not_called()
 
 
 if __name__ == "__main__":

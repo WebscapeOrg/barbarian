@@ -216,6 +216,53 @@ class QmlBodies(unittest.TestCase):
         self.assertIn("screenBlankedTYPO", result.stdout)
 
 
+class PanelActions(unittest.TestCase):
+    def exercise(self, name, functions, scenario, handler=""):
+        source = (ROOT / "plugin" / name).read_text()
+        bodies, _ = scan_source(source)
+        script = "const assert = require('node:assert/strict')\n"
+        for function, params, body in bodies:
+            if function in functions.split():
+                script += f"function {function}({','.join(params)}) {{ {body} }}\n"
+        if handler:
+            start = source.index("{", source.index(handler))
+            script += "function handle() " + source[start:balanced(blank_strings_and_comments(source), start)+1]
+        result = subprocess.run([NODE], input=script + "\n" + scenario, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_editor_save_waits_for_success_and_remembers_the_chosen_desk(self):
+        self.exercise("Reptile.qml", "saveNow clearDirty saveFinished", """
+          let desk = 2, dirtyList = [2,3], busy = false, tool = 'layout', saveProc = {}, editProc = {}
+          let savingDesk = 0, loadError = '', reads = 0, load = () => reads++
+          saveNow()
+          assert.deepEqual(dirtyList, [2,3])
+          desk = 3
+          saveFinished(1, 'No space')
+          assert.match(loadError, /No space/)
+          assert.deepEqual(dirtyList, [2,3])
+          assert.equal(reads, 0)
+          saveNow()
+          desk = 2
+          saveFinished(0, '')
+          assert.deepEqual(dirtyList, [2])
+          assert.equal(reads, 1)
+        """)
+
+    def test_bar_save_records_undo_only_after_success(self):
+        self.exercise("Panel.qml", "wsSave", """
+          let done, history = [], marks = [], snapDir = 'snap', stashScript = 'stash'
+          let lmW = {get: () => ({name: 'Desk'})}, rowForWs = () => 0
+          let runJob = (argv, callback) => done = callback, record = label => history.push(label)
+          let setHasSnap = (n, on) => marks.push(on), reptilePanel = {clearDirty: () => {}}
+          wsSave(1)
+          assert.deepEqual(marks, [])
+          assert.deepEqual(history, [])
+          done('')
+          assert.deepEqual(marks, [true])
+          assert.equal(history.length, 1)
+        """)
+
+
 if __name__ == "__main__":
     if not NODE:
         print("test_qml_bodies: node not found — the QML body gate cannot run")

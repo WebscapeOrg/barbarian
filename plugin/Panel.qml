@@ -520,13 +520,15 @@ Panel {
   // restore) run one after another, in the order they were asked for — an undo straight after the
   // change it reverses must not overtake it.
   property var jobs: []
-  function runJob(argv) {
-    jobs = jobs.concat([argv])
+  property var currentJob: null
+  function runJob(argv, success) {
+    jobs = jobs.concat([{ command: argv, success: success }])
     Qt.callLater(nextJob)
   }
   function nextJob() {
-    if (jobProc.running || jobs.length === 0) return
-    jobProc.command = jobs[0]
+    if (currentJob || jobs.length === 0) return
+    currentJob = jobs[0]
+    jobProc.command = currentJob.command
     jobs = jobs.slice(1)
     jobProc.running = true
   }
@@ -1013,18 +1015,18 @@ Panel {
     var file = snapDir + "/ws" + n + ".json"
     var key = "snap-" + n + "-" + Date.now()
     runJob(["sh", "-c", '"$0" save "$1" "$2" && "$HOME/.config/omarchy/workspace-layout/ws-layout" snapshot "$3"',
-            stashScript, file, key + "-before", String(n)])
-    setHasSnap(n, true)
-    record("Save layout of " + name,
-      function() {
-        runJob(["sh", "-c", '"$0" save "$1" "$2" && "$0" put "$3" "$1"', stashScript, file,
-                key + "-after", key + "-before"])
-        setHasSnap(n, had)
-      },
-      function() {
-        runJob([stashScript, "put", key + "-after", file])
-        setHasSnap(n, true)
-      })
+            stashScript, file, key + "-before", String(n)], function() {
+      reptilePanel.clearDirty(n)
+      setHasSnap(n, true)
+      record("Save layout of " + name,
+        function() {
+          runJob(["sh", "-c", '"$0" save "$1" "$2" && "$0" put "$3" "$1"', stashScript, file,
+                  key + "-after", key + "-before"], function() { setHasSnap(n, had) })
+        },
+        function() {
+          runJob([stashScript, "put", key + "-after", file], function() { setHasSnap(n, true) })
+        })
+    })
   }
 
   function setHasSnap(n, on) {
@@ -1443,7 +1445,15 @@ Panel {
   // tool it calls does its own toasting, so nothing is echoed here.
   Process {
     id: jobProc
-    onExited: Qt.callLater(root.nextJob)
+    stdout: StdioCollector { id: jobOutput; waitForEnd: true }
+    stderr: StdioCollector { id: jobError; waitForEnd: true }
+    onExited: function(status) {
+      var job = root.currentJob
+      root.currentJob = null
+      Qt.callLater(root.nextJob)
+      if (status !== 0) root.say(jobError.text.trim() || "Could not complete the desk change.")
+      else if (job.success) job.success(jobOutput.text)
+    }
   }
 
   Timer {

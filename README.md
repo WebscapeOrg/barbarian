@@ -173,6 +173,11 @@ Restore matches real windows by title before falling back to app identity or
 placeholders. Both passes check tiled and floating recordings before requesting
 that extras close. Quick apps and link windows stay open.
 
+Saving waits for an arrangement to finish and uses one checked window list.
+An empty desk is valid. An unreadable response or failed file replacement
+leaves the previous recording intact. Both panels wait for the save to
+succeed before clearing a pending restore.
+
 ## What's inside
 
 - **`plugin/`** — the Quickshell bar widget (`atlas.arrange`) and, as the same plugin's
