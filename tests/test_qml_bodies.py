@@ -317,6 +317,30 @@ class PanelActions(unittest.TestCase):
             self.assertIn("4 passed", result.stdout)
 
 
+    def test_external_layout_edit_is_named_in_the_panel(self):
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home) / ".config/omarchy"
+            pending = config / ".bar-arrange-pending"
+            pending.mkdir(parents=True)
+            (pending / "plan").write_text(json.dumps([[None, "{}"], ["{}", "{}"]]))
+            (config / "shell.json").write_text('{"outside":true}')
+            result = subprocess.run([ROOT / "plugin/bin/bar-arrange-apply", "--recover"],
+                                    capture_output=True, text=True, env=dict(os.environ, HOME=home))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("shell.json changed outside the panel", result.stderr)
+        self.exercise("Panel.qml", "loadRows", "let error = " + json.dumps(result.stderr) + """
+          let wsEditing, bgPicking, spacerDeletes, uninstalls, undoStack, redoStack, curLane, cursor, loadError
+          let tileMenu = {close() {}}, laneOrder = () => [], Qt = {callLater() {}}, focusIconCursor
+          let root = {loadRows}, readOutput = {text: ""}, readError = {text: error}, status = 1
+          handle()
+          assert.match(loadError, /shell.json changed outside the panel/)
+          readOutput.text = "invalid"
+          status = 0
+          handle()
+          assert.equal(loadError, "Could not read the bar layout file.")
+        """, "onExited: function(status)")
+
     def test_opening_either_panel_only_reads_the_desk_order(self):
         self.exercise("Panel.qml", "", """
           let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag

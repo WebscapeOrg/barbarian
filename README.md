@@ -44,8 +44,9 @@ The bar writer stages and flushes the visible and hidden layouts together.
 It saves hidden settings before replacing the visible layout. A failed
 replacement restores the originals when possible. Opening the panel or saving
 again completes an interrupted write under the writer lock. If another editor
-changed either file meanwhile, recovery stops and leaves the original and
-intended contents in `.bar-arrange-pending/plan` beside the layout files.
+changed either file meanwhile, recovery stops and the panel names the
+file that changed. The writer keeps the original and intended contents
+in `.bar-arrange-pending/plan` beside the layout files.
 
 When you uninstall a plugin, one detached job saves the bar changes before
 moving any folders to the trash. It checks the screen lock before each move.

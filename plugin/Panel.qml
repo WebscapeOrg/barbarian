@@ -1200,7 +1200,7 @@ Panel {
     for (var r = 0; r < rows.length; r++) model.append(rows[r])
   }
 
-  function loadRows(text) {
+  function loadRows(text, error) {
     loadError = ""
     try {
       // Two files ride one cat (see readProc): shell.json, a marker, bar-hidden.json.
@@ -1287,7 +1287,7 @@ Panel {
       fillWorkspaces(tail[0] || "[]", tail2[0] || "{}", tail3[0] || "", pins,
                      String(tail7[0] || "").trim() !== "")
     } catch (e) {
-      loadError = "Could not read the bar layout file."
+      loadError = error.trim().replace(/^bar-arrange-apply: /, "") || "Could not read the bar layout file."
     }
     wsEditing = -1
     bgPicking = -1
@@ -1495,8 +1495,10 @@ Panel {
 
   Process {
     id: readProc
-    stdout: StdioCollector {
-      onStreamFinished: root.loadRows(text)
+    stdout: StdioCollector { id: readOutput; waitForEnd: true }
+    stderr: StdioCollector { id: readError; waitForEnd: true }
+    onExited: function(status) {
+      root.loadRows(readOutput.text, status === 0 ? "" : readError.text)
     }
   }
 
@@ -2919,6 +2921,7 @@ Panel {
             width: parent.width
             text: root.loadError || root.deskError
             textFormat: Text.PlainText
+            wrapMode: Text.Wrap
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             color: root.urgent
