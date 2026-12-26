@@ -1446,6 +1446,7 @@ Panel {
     id: orderWait
     onExited: {
       if (!reptilePanel.renumbering) return
+      reptilePanel.dirtyList = []
       reptilePanel.renumbering = false
       root.deskError = "Barbarian could not confirm the new desk order."
     }

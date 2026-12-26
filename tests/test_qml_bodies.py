@@ -368,7 +368,7 @@ class PanelActions(unittest.TestCase):
           assert.equal(orderWait.running, true)
           handle()
           assert.equal(reptilePanel.renumbering, false)
-          assert.deepEqual(reptilePanel.dirtyList, [2])
+          assert.deepEqual(reptilePanel.dirtyList, [])
         """, "id: orderWait")
 
     def test_panel_shows_the_job_message_with_the_confirmed_mapping(self):
