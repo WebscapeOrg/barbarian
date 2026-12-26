@@ -181,6 +181,10 @@ An empty desk is valid. An unreadable response or failed file replacement
 leaves the previous recording intact. Both panels wait for the save to
 succeed before clearing a pending restore.
 
+Equal columns places the tiled windows left to right, then checks each
+split twice against the usable width and gaps. If placement fails, it
+tries to tile the original windows again and leaves floating guests alone.
+
 ## What's inside
 
 - **`plugin/`** — the Quickshell bar widget (`atlas.arrange`) and, as the same plugin's

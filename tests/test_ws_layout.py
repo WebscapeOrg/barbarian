@@ -1076,5 +1076,77 @@ class RecordingSafety(unittest.TestCase):
                 restore.assert_not_called()
 
 
+class EqualColumns(unittest.TestCase):
+    def arrange(self, count, fail=False):
+        windows = [dict(WindowIdentity.win("Tile", str(i), "editor"), at=[i * 200, 0],
+                        size=[200, 400]) for i in reversed(range(count))]
+        guest = dict(windows[0], address="guest", floating=True)
+        windows.append(guest)
+        self.order, self.changes = [], []
+        self.windows = windows
+        focused = None
+        side = None
+
+        def focus(address):
+            nonlocal focused
+            focused = address
+            return True
+
+        def dispatch(command):
+            nonlocal side
+            if 'preselect r' in command:
+                side = "r"
+            if "resize" in command:
+                delta = int(command.split("x = ")[1].split(",")[0])
+                left = self.order.index(focused)
+                if focused == "0" and not self.changes:
+                    delta += 1
+                self.changes.append(focused)
+                for win in windows:
+                    if win["address"] == focused:
+                        win["size"][0] += delta
+                    if win["address"] == self.order[left + 1]:
+                        win["size"][0] -= delta
+                return "ok"
+            if "window.float" not in command:
+                return "ok"
+            win = next(w for w in windows if "address:" + w["address"] in command)
+            win["floating"] = "enable" in command
+            if win["floating"]:
+                return "ok"
+            if fail and not self.order:
+                self.order.append("failed")
+                raise OSError("dispatch failed")
+            if self.order and not fail:
+                self.assertEqual((focused, side), (self.order[-1], "r"))
+            side = None
+            self.order.append(win["address"])
+            return "ok"
+
+        with mock.patch.object(engine, "on_ws", return_value=windows), \
+             mock.patch.object(engine, "active_ws", return_value=1), \
+             mock.patch.object(engine, "focus_window", side_effect=focus), \
+             mock.patch.object(engine, "dispatch", side_effect=dispatch), \
+             mock.patch.object(engine, "usable_area", return_value=(0, 0, 200 * count + 10 * (count - 1), 400, 10)), \
+             mock.patch.object(engine.time, "sleep"), mock.patch.object(sys, "argv", ["ws-layout", "columns"]):
+            windows[0]["size"][0] -= 20
+            windows[-2]["size"][0] += 20
+            return engine.main()
+
+    def test_equal_columns_retiles_in_order_and_corrects_each_live_width(self):
+        for count in (2, 3):
+            with self.subTest(count=count):
+                self.assertEqual(self.arrange(count), 0)
+                self.assertEqual(self.order, [str(i) for i in range(count)])
+                self.assertEqual(self.changes, self.order[:-1] * 2)
+                self.assertEqual([w["size"][0] for w in self.windows[:-1]], [200] * count)
+                self.assertEqual([w["floating"] for w in self.windows], [False] * count + [True])
+
+    def test_failed_placement_retiles_only_the_original_tiles(self):
+        with mock.patch.object(engine, "card"), mock.patch.object(engine, "card_down"):
+            self.assertEqual(self.arrange(3, True), 1)
+        self.assertEqual([w["floating"] for w in self.windows], [False, False, False, True])
+
+
 if __name__ == "__main__":
     unittest.main()

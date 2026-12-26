@@ -1719,52 +1719,6 @@ def show(ws):
 # split nudged, which is exactly the rebuild restore gave up on 2026-09-03. It touches only what
 # is already on the desk — nothing is opened or closed.
 
-def build(node, addr_of):
-    """Replay the tree with preselect: each step splits the ONE window currently filling a cell."""
-    if node[0] == "leaf":
-        return
-    kind, a, b = node
-    anchor = addr_of[id(first_leaf(a))]
-    newcomer = addr_of[id(first_leaf(b))]
-    dispatch(f'hl.dsp.focus({{ window = "address:{anchor}" }})')
-    dispatch(f'hl.dsp.layout("preselect {"r" if kind == "v" else "d"}")')
-    dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{newcomer}" }})')
-    time.sleep(0.25)
-    build(a, addr_of)
-    build(b, addr_of)
-
-
-def live_size(addr, axis):
-    for c in clients():
-        if c["address"] == addr:
-            return c["size"][axis]
-    return None
-
-
-def apply_ratios(node, addr_of):
-    """Nudge each split to the asked-for proportions. Resize is a delta on the ACTIVE window, so
-    focus the first leaf of the left/top side and push it to the width the rectangles ask for.
-    ⚠️ EXACT, NOT "CLOSE ENOUGH": stopping within a dozen pixels once gave thirds of 836 / 834 /
-    838, which Dave noticed. `columns` runs this twice because correcting an outer split changes
-    what the splits inside it inherit."""
-    if node[0] == "leaf":
-        return
-    kind, a, b = node
-    leaf = first_leaf(a)
-    axis = 0 if kind == "v" else 1
-    a_rects = leaves(a)
-    want = max(r["at"][axis] + r["size"][axis] for r in a_rects) - min(r["at"][axis] for r in a_rects)
-    addr = addr_of[id(leaf)]
-    cur = live_size(addr, axis)
-    if cur is not None and abs(cur - want) > 0:
-        dx, dy = (want - cur, 0) if axis == 0 else (0, want - cur)
-        dispatch(f'hl.dsp.focus({{ window = "address:{addr}" }})')
-        dispatch(f"hl.dsp.window.resize({{ x = {dx}, y = {dy}, relative = true }})")
-        time.sleep(0.2)
-    apply_ratios(a, addr_of)
-    apply_ratios(b, addr_of)
-
-
 def option_numbers(option):
     """The numbers on the first line `hyprctl getoption` prints, in the order printed — an int,
     a float, a vec2's pair, or a gap's four sides."""
@@ -1833,6 +1787,7 @@ def usable_area():
             g["in"]["left"] + g["in"]["right"] + 2 * border)
 
 
+@arranging()
 def columns(ws, want=None):
     """Side by side, equal shares — Dave's HYPER+3 for a desk of three."""
     if not features.enabled("columns"):
@@ -1847,23 +1802,42 @@ def columns(ws, want=None):
     n = len(wins)
     x0, y0, x1, y1, inner = usable_area()
     each = (x1 - x0 - inner * (n - 1)) // n
-    rects, addr_of = [], {}
-    for i, c in enumerate(wins):
-        r = {"at": [x0 + i * (each + inner), y0], "size": [each, y1 - y0], "class": c["class"]}
-        rects.append(r)
-        addr_of[id(r)] = c["address"]
-    dispatch(f'hl.dsp.focus({{ workspace = "{ws}" }})')
-    wait_until(lambda: active_ws() == ws, 2.0)
-    for c in on_ws(ws):
-        dispatch(f'hl.dsp.window.float({{ action = "enable", window = "address:{c["address"]}" }})')
-    wait_until(lambda: not tiled_on(ws), 2.0)
-    tree = split_tree(rects)
-    dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{addr_of[id(first_leaf(tree))]}" }})')
-    time.sleep(0.3)
-    build(tree, addr_of)
-    time.sleep(0.4)
-    apply_ratios(tree, addr_of)
-    apply_ratios(tree, addr_of)
+    addresses = [c["address"] for c in wins]
+    stand_on(ws)
+    if active_ws() != ws:
+        raise ValueError("Could not focus the desk.")
+    try:
+        for address in addresses:
+            dispatch(f'hl.dsp.window.float({{ action = "enable", window = "address:{address}" }})')
+        if not wait_until(lambda: not tiled_on(ws), 2.0):
+            raise ValueError("Could not float the tiled windows.")
+        previous = None
+        for address in addresses:
+            if previous:
+                if not focus_window(previous):
+                    raise ValueError("Could not focus the previous column.")
+                dispatch('hl.dsp.layout("preselect r")')
+            dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{address}" }})')
+            if not wait_until(lambda: is_tiled(address, ws), 2.0):
+                raise ValueError("Could not tile a column.")
+            previous = address
+    except BaseException:
+        with contextlib.suppress(OSError):
+            dispatch('hl.dsp.layout("preselect x")')
+        for address in addresses:
+            with contextlib.suppress(OSError):
+                dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{address}" }})')
+        raise
+    for _ in range(2):
+        for address in addresses[:-1]:
+            current = next((c for c in tiled_on(ws) if c["address"] == address), None)
+            if not current or current["size"][0] == each:
+                continue
+            if not focus_window(address):
+                raise ValueError("Could not focus the column to resize.")
+            delta = each - current["size"][0]
+            dispatch(f"hl.dsp.window.resize({{ x = {delta}, y = 0, relative = true }})")
+            time.sleep(0.2)
     print(f"ws{ws}: {n} windows side by side, {each}px each")
     return 0
 
