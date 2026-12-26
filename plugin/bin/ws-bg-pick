@@ -12,10 +12,6 @@
 # whatever desk is showing.
 set -euo pipefail
 
-N="${1:?usage: ws-bg-pick <N> <image-path|default>}"
-CHOICE="${2:?usage: ws-bg-pick <N> <image-path|default>}"
-case "$N" in ''|*[!0-9]*) echo "ws-bg-pick: '$N' is not a workspace number" >&2; exit 1 ;; esac
-
 DIR="$HOME/.config/omarchy/workspace-backgrounds"
 WATCHER="$DIR/per-workspace-wallpaper.sh"
 # Pins are per-theme (2026-09-01): each theme keeps its own set, so changing theme
@@ -23,6 +19,51 @@ WATCHER="$DIR/per-workspace-wallpaper.sh"
 THEME="$(cat "${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme.name" 2>/dev/null)"
 [ -n "$THEME" ] || { echo "ws-bg-pick: no current theme name" >&2; exit 1; }
 PINDIR="$DIR/$THEME"
+CURRENT="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme"
+GENERATED="$(readlink -f "$CURRENT")/backgrounds"
+
+identity() {
+  local picture="$1" stem base ext
+  if [[ "${picture%/*}" != "$GENERATED" && "${picture%/*}" != "$CURRENT/backgrounds" ]]; then
+    printf '%s\n' "$picture"
+    return
+  fi
+  stem="${picture##*/}"
+  stem="${stem%.*}"
+  for base in "$HOME/.config/omarchy/themes/$THEME/backgrounds" \
+              "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$THEME/backgrounds"; do
+    for ext in "${picture##*.}" webp jpg jpeg png; do
+      if [ -f "$base/$stem.$ext" ]; then
+        printf '%s\n' "$base/$stem.$ext"
+        return
+      fi
+    done
+  done
+  return 1
+}
+
+list_pins() {
+  local pin picture tile stable
+  declare -A tiles=()
+  for tile in "$GENERATED"/*; do
+    [ -f "$tile" ] || continue
+    stable="$(identity "$tile")" || continue
+    tiles["$stable"]="$tile"
+  done
+  for pin in "$PINDIR"/ws*.*; do
+    [ -f "$pin" ] || continue
+    picture="$(readlink -- "$pin" || realpath -- "$pin")"
+    printf '%s|%s\n' "$pin" "${tiles[$picture]:-$picture}"
+  done
+}
+
+case "${1:-}" in
+  --pins) list_pins; exit 0 ;;
+  --identity) identity "${2:?}"; exit 0 ;;
+  ''|*[!0-9]*) echo "Expected a workspace number." >&2; exit 1 ;;
+esac
+N="$1"
+CHOICE="${2:?usage: ws-bg-pick <N> <image-path|default>}"
 mkdir -p "$PINDIR"
 
 # A solid colour is an image too: `solid:#rrggbb` caches a tiny flat PNG under solids/
@@ -51,24 +92,7 @@ if [[ "$CHOICE" == "$PINDIR/ws$N."* && "${CHOICE%/*}" == "$PINDIR" ]]; then
 elif [ "$CHOICE" != "default" ]; then
   SRC="$(realpath -s -- "$CHOICE")"
   [ -f "$SRC" ] || { echo "ws-bg-pick: no such image: $SRC" >&2; exit 1; }
-  # ⚠️ NEVER PIN THROUGH ~/.local/state/omarchy/current/theme. Omarchy 4.5 made that a
-  # generated directory that is rewritten whenever the theme changes, so a pin into it either
-  # dangles or silently resolves into whatever theme is current later — the wrong picture,
-  # shown confidently. The picker offers images from that directory, so re-point the choice at
-  # the pin's own theme's stable copy first: the shipped folder, then the user's additions.
-  # per-workspace-wallpaper.sh's repair_pins is the owner of this logic; this is the pick-time
-  # half that keeps NEW pins stable.
-  case "$SRC" in
-    "${XDG_STATE_HOME:-$HOME/.local/state}"/omarchy/current/theme/*)
-      stem="${SRC##*/}"; stem="${stem%.*}"
-      for base in "$HOME/.config/omarchy/backgrounds/$THEME" "$HOME/.config/omarchy/themes/$THEME/backgrounds" \
-                  "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$THEME/backgrounds"; do
-        for ext in "${SRC##*.}" webp jpg jpeg png; do
-          if [ -f "$base/$stem.$ext" ]; then SRC="$base/$stem.$ext"; break 2; fi
-        done
-      done
-      ;;
-  esac
+  SRC="$(identity "$SRC")" || { echo "This theme has no lasting copy of the picture." >&2; exit 1; }
   ext="${SRC##*.}"
   [[ "$ext" =~ ^[[:alnum:]]+$ ]] || ext=image
   staged="$(mktemp -d "$PINDIR/.pin-XXXXXX")"

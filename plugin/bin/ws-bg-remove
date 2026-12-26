@@ -32,11 +32,17 @@ else
 fi
 [ -f "$IMG" ] || { echo "No such image: $IMG" >&2; exit 1; }
 
+stable="$IMG"
+if [ "$HOW" = hide ]; then
+  picker="$(dirname "$(readlink -f "$0")")/ws-bg-pick"
+  stable="$("$picker" --identity "$IMG")" || stable="$IMG"
+fi
 PINDIR="$HOME/.config/omarchy/workspace-backgrounds/$THEME"
 pins=()
 for pin in "$PINDIR"/ws*.*; do
   [[ -L "$pin" && "${pin##*/}" =~ ^ws[0-9]+\. ]] || continue
-  if [[ "$(readlink -- "$pin")" == "$IMG" || ( ! -L "$IMG" && "$pin" -ef "$IMG" ) ]]; then
+  target="$(readlink -- "$pin")"
+  if [[ "$target" == "$IMG" || "$target" == "$stable" || ( ! -L "$IMG" && "$pin" -ef "$IMG" ) ]]; then
     pins+=("$pin")
   fi
 done

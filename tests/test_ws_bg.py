@@ -411,6 +411,39 @@ esac""")
         self.assertNotEqual(refused.returncode, 0)
         self.assertTrue(other.exists())
 
+    def test_pick_hide_and_restore_share_the_shipped_identity(self):
+        image = self.theme_bg / "2-b.jpg"
+        stable = self.themes / "cat/backgrounds/2-b.jpg"
+        personal = self.own_bg / "2-b.png"
+        draw(personal)
+        for desk in (2, 4):
+            self.run_script(PICK, desk, image)
+        self.run_script(PICK, 5, personal)
+        self.assertEqual(os.readlink(self.pins / "ws2.jpg"), str(stable))
+        listing = self.run_script(PICK, "--pins").stdout.splitlines()
+        self.assertIn(f"{self.pins}/ws2.jpg|{image}", listing)
+        result = self.run_script(REMOVE, image)
+        desks = [line.removeprefix("unpinned ws") for line in result.stdout.splitlines()
+                 if line.startswith("unpinned ws")]
+        self.assertEqual(desks, ["2", "4"])
+        self.assertEqual(self.pinned(), {"ws5.png": str(personal)})
+        self.assertEqual(self.hidden(), ["2-b.jpg"])
+        self.run_script(RESTORE, image, *desks)
+        self.assertIsNone(self.hidden())
+        self.assertEqual(self.pinned(), {"ws2.jpg": str(stable), "ws4.jpg": str(stable),
+                                         "ws5.png": str(personal)})
+
+    def test_hiding_a_generated_copy_also_unpins_an_existing_stable_copy(self):
+        self.pin(1, self.themes / "cat/backgrounds/1-a.jpg")
+        self.run_script(REMOVE, self.theme_bg / "1-a.jpg")
+        self.assertEqual(self.pinned(), {})
+
+    def test_live_generated_pin_repair_cannot_switch_to_a_personal_picture(self):
+        draw(self.own_bg / "1-a.jpg")
+        self.pin(1, self.theme_bg / "1-a.jpg")
+        self.run_script(self.wsbg / ENGINE.name, "apply", 1)
+        self.assertEqual(self.pinned(), {"ws1.jpg": str(self.themes / "cat/backgrounds/1-a.jpg")})
+
     def test_hiding_a_theme_image_names_it_and_unpins_its_desks(self):
         self.pin(2, self.theme_bg / "2-b.jpg")
         self.pin(4, self.theme_bg / "2-b.jpg")

@@ -112,6 +112,11 @@ Choosing Auto or another image keeps hand-placed pin files under
 file. Removing a personal image sends only the selected entry to the trash.
 If that fails, the image, pins and Undo history stay in place.
 
+A theme tile uses the stable copy in the installed theme or stock theme.
+The picker maps pins back to their tiles, so hiding that picture and undoing
+the change affect the same desks even when the displayed file is a copy.
+A personal picture with a matching name stays separate.
+
 ## Themes
 
 The palette button beside the view toggle, or `t`, closes the panel and opens a full-screen grid

@@ -1479,9 +1479,9 @@ Panel {
         "echo ---CANRENAME---; command -v \"$HOME/.local/bin/workspace-edit\" 2>/dev/null || true; " +
         "echo ---BGS---; tn=\"$(cat \"$HOME/.local/state/omarchy/current/theme.name\" 2>/dev/null)\"; d=\"$(readlink -f \"$HOME/.local/state/omarchy/current/theme\")/backgrounds\"; h=\"$HOME/.config/omarchy/workspace-backgrounds/$tn/hidden-images\"; { find -L \"$HOME/.config/omarchy/backgrounds/$tn\" -maxdepth 1 -type f; find -L \"$d\" -maxdepth 1 -type f | awk -F/ -v h=\"$h\" 'BEGIN { while ((getline name < h) > 0) hidden[name] } !($NF in hidden)'; } 2>/dev/null | sort; " +
         "echo ---COLORS---; cat \"$HOME/.local/state/omarchy/current/theme/colors.toml\" 2>/dev/null; " +
-        "echo ---PINS---; tn=\"$(cat \"$HOME/.local/state/omarchy/current/theme.name\" 2>/dev/null)\"; for f in \"$HOME/.config/omarchy/workspace-backgrounds/$tn\"/ws*.*; do [ -e \"$f\" ] && echo \"$f|$(readlink -f \"$f\")\"; done; " +
+        'echo ---PINS---; "$0" --pins; ' +
         "echo ---HOOK---; ls -A \"$HOME/.config/omarchy/hooks/workspaces-renumbered\" \"$HOME/.config/omarchy/hooks/workspaces-renumbered.d\" 2>/dev/null; " +
-        "echo ---PLUGINS---; for d in \"$HOME/.config/omarchy/plugins\"/*/; do [ -f \"$d/manifest.json\" ] && basename \"$d\"; done; true"]
+        "echo ---PLUGINS---; for d in \"$HOME/.config/omarchy/plugins\"/*/; do [ -f \"$d/manifest.json\" ] && basename \"$d\"; done; true", pickScript]
       readProc.running = true
     } else if (dirty && !cancelled) {
       apply()

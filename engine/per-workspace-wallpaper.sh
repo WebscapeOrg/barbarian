@@ -83,6 +83,7 @@ theme_backgrounds() {
 # first time the theme listed its new name.
 repair_pin() { # <pin file> <theme name>
   local pin="$1" theme="$2" target stem found base ext
+  local -a bases=("$HOME/.config/omarchy/themes/$theme/backgrounds" "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds")
   target="$(readlink "$pin")"
   if [ -e "$pin" ]; then
     case "$target" in "$STATE"/theme/*) ;; *) return 0 ;; esac
@@ -92,10 +93,12 @@ repair_pin() { # <pin file> <theme name>
     "$HOME"/.config/omarchy/*|"$HOME"/.local/*/omarchy/*|"${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}"/*) ;;
     *) return 0 ;;
   esac
+  if [ ! -e "$pin" ]; then
+    bases=("$HOME/.config/omarchy/backgrounds/$theme" "${bases[@]}")
+  fi
   stem="${target##*/}"; stem="${stem%.*}"
   found=""
-  for base in "$HOME/.config/omarchy/backgrounds/$theme" "$HOME/.config/omarchy/themes/$theme/backgrounds" \
-              "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds"; do
+  for base in "${bases[@]}"; do
     for ext in "${target##*.}" webp jpg jpeg png; do
       if [ -f "$base/$stem.$ext" ]; then found="$base/$stem.$ext"; break 2; fi
     done
@@ -106,8 +109,7 @@ repair_pin() { # <pin file> <theme name>
   # follows its picture to the new number instead of being dropped for a renumbering.
   if [ -z "$found" ] && [[ "$stem" == [0-9]*-* ]]; then
     local slug="${stem#*-}" cand
-    for base in "$HOME/.config/omarchy/backgrounds/$theme" "$HOME/.config/omarchy/themes/$theme/backgrounds" \
-                "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds"; do
+    for base in "${bases[@]}"; do
       for cand in "$base"/*-"$slug".*; do
         if [ -f "$cand" ]; then found="$cand"; break 2; fi
       done
@@ -140,7 +142,11 @@ repair_pins() {
         [ -n "$name" ] || continue
         stem="${name%.*}"
         found=""
-        for base in "$HOME/.config/omarchy/backgrounds/$theme" "$HOME/.config/omarchy/themes/$theme/backgrounds" \
+        if [[ "$theme" == "$(cat "$STATE/theme.name")" && -f "$STATE/theme/backgrounds/$name" ]]; then
+          replaced+="$name"$'\n'
+          continue
+        fi
+        for base in "$HOME/.config/omarchy/themes/$theme/backgrounds" \
                     "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds"; do
           for ext in webp jpg jpeg png; do
             if [ -f "$base/$stem.$ext" ] && [ ! -f "$base/$name" ]; then
