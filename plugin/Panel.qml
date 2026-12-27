@@ -93,14 +93,8 @@ Panel {
 
   moduleName: "atlas.arrange"
   ipcTarget: "atlas.arrange"
-  // ⚠️ ONE handler per IPC target — Quickshell keeps the first registered and silently drops
-  // the rest (the merge found this the hard way, 2026-10-07: the layouts panel's handler
-  // registered first as a child and evicted the auto-handler whose toggle HYPER+B calls,
-  // killing both keybinds at once). So the Panel component's own registration is off here,
-  // and the explicit handler below owns the WHOLE surface: this panel's calls, the layouts
-  // panel's key, and the engines' — Reptile.qml defers to it entirely (its manageIpc: false).
   manageIpc: false
-  IpcHandler {
+  ShellIpc {
     target: "atlas.arrange"
     function open(): void { root.open() }
     function close(): void { root.close() }

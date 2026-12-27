@@ -217,6 +217,21 @@ class QmlBodies(unittest.TestCase):
 
 
 class PanelActions(unittest.TestCase):
+    def test_one_shell_handler_can_toggle_both_panels(self):
+        code = {path.name: re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", path.read_text()) for path in (ROOT / "plugin").rglob("*.qml")}
+        handlers = [(name, kind) for name, text in code.items() for kind in re.findall(r"\b(ShellIpc|IpcHandler)\s*\{", text)]
+        self.assertEqual(handlers, [("Panel.qml", "ShellIpc")])
+        for panel in ("Panel.qml", "Reptile.qml"):
+            self.assertRegex(code[panel], r"\bmanageIpc:\s*false")
+        self.exercise("Panel.qml", "toggle layouts", """
+          let calls = []
+          let root = { toggle: () => calls.push("panel") }
+          let reptilePanel = { toggle: () => calls.push("layouts") }
+          toggle()
+          layouts()
+          assert.deepEqual(calls, ["panel", "layouts"])
+        """)
+
     def exercise(self, name, functions, scenario, handler=""):
         source = (ROOT / "plugin" / name).read_text()
         bodies, _ = scan_source(source)

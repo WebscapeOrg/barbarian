@@ -304,8 +304,8 @@ The shortcut stays available if the desktop cannot confirm that move.
 
 ## Requirements
 
-- Omarchy (built against its Quattro-era shell: the QML imports `qs.Commons` and
-  `qs.Ui`, which only exist inside the Omarchy shell)
+- Omarchy with `qs.Ui` and `qs.Commons.ShellIpc`. Both panels share one handler so
+  the running shell can answer directly. Calls through `qs ipc` still work.
 - ImageMagick (`magick`) for solid-colour wallpapers
 - `jq` and `gio` (both in a standard Omarchy install) for the theme grid — `gio trash` is what
   makes a removed theme recoverable
