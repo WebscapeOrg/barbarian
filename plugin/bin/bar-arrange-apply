@@ -34,15 +34,21 @@
 set -euo pipefail
 exec 9>"$HOME/.config/omarchy/.bar-arrange-apply.lock"
 flock 9
+pending="$HOME/.config/omarchy/.bar-arrange-pending"
+if [[ $# == 1 && ${1:-} == --recover && ! -e $pending ]]; then
+  exit 0
+fi
 # exec, so a caller that kills only the process it started (Python's subprocess timeout does)
 # stops the one doing the work, not a parent that leaves its child writing (hobnob #7403). The
 # lock stays held on fd 9.
-exec python3 - "$@" <<'PY'
+exec python3 - "$pending" "$@" <<'PY'
 import json, os, sys, tempfile
 from pathlib import Path
 
-path = os.path.expanduser("~/.config/omarchy/shell.json")
-side = os.path.expanduser("~/.config/omarchy/bar-hidden.json")
+pending = Path(sys.argv.pop(1))
+directory = pending.parent
+path = directory / "shell.json"
+side = directory / "bar-hidden.json"
 if not sys.argv[1:]:
     sys.exit("bar-arrange-apply: no ids given")
 repair_hidden = sys.argv[1:] in (["--repair-hidden"], ["--repair-hidden", "--check"])
@@ -50,9 +56,7 @@ repair_check = sys.argv[1:] == ["--repair-hidden", "--check"]
 if "--repair-hidden" in sys.argv[1:] and not repair_hidden:
     sys.exit("bar-arrange-apply: --repair-hidden can only be combined with --check")
 
-directory = Path(path).parent
-pending = directory / ".bar-arrange-pending"
-targets = (Path(side), Path(path))
+targets = (side, path)
 
 def sync_directory(folder):
     descriptor = os.open(folder, os.O_DIRECTORY)

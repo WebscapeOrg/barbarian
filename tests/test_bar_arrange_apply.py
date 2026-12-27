@@ -7,6 +7,7 @@ Each test runs the real script with HOME pointing at a throwaway folder, so noth
 running bar.
 """
 import copy
+import fcntl
 import json
 import os
 import subprocess
@@ -168,6 +169,16 @@ os.replace = interrupt
         return subprocess.run([str(SCRIPT), "R:omarchy.clock:hidden"], capture_output=True, text=True,
                               env={**os.environ, "HOME": str(self.home), "PYTHONPATH": str(self.home),
                                    "TEST_FAILURE": action})
+
+    def test_a_clean_read_waits_for_the_writer_and_starts_no_python(self):
+        (self.home / "sitecustomize.py").write_text("import os\nos._exit(73)\n")
+        environment = {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(self.home)}
+        with open(self.shell.parent / ".bar-arrange-apply.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            waiting = subprocess.run(["timeout", "1", SCRIPT, "--recover"], env=environment)
+        self.assertEqual(waiting.returncode, 124)
+        result = subprocess.run([SCRIPT, "--recover"], capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_interrupted_hide_keeps_settings_and_recovers_before_next_read(self):
         entry = self.layout()["right"][0]
