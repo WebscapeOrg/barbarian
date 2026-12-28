@@ -851,6 +851,66 @@ class PanelActions(unittest.TestCase):
           assert.equal(deskSlots.length, rows.length)
         """)
 
+    def test_a_deleted_desk_makes_room_for_a_new_one_where_the_numbers_are_shared(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.exercise("Panel.qml", "mergeTargetFor deleteDesk syncDeskSlots deskPlan canDeleteDesk spareDeskNumbers "
+                      "addDesk renumberDesks", "const home = " + json.dumps(home) + """
+          const fs = require("node:fs"), child = require("node:child_process")
+          const renumberScript = process.cwd() + "/plugin/bin/ws-renumber", deskLimit = 10
+          let baseSlots, liveIds, rows, deskMerges, wsEditing, cursor, curLane, canAddDesk, deskSlots, realDesks
+          let deskScreens = {}, screenSpares = {}, canEditDesks = true, pendingOrder, reptilePanel = {}
+          let change = (_, mutate) => mutate(), nextJob = () => {}, tileMenu = {close() {}}
+          let iconDrag = {}, deskDrag = {}, keyCatcher = {Accessible: {announce() {}}}, Accessible = {}
+          const lmW = {get: index => rows[index], setProperty: (index, key, value) => rows[index][key] = value,
+            append: row => rows.push(row), remove: index => rows.splice(index, 1), get count() { return rows.length }}
+
+          function open(desks, others = []) {
+            baseSlots = desks
+            liveIds = desks.concat(others)
+            deskMerges = {}
+            rows = desks.map(num => ({num, name: "Desk " + num, windows: 1, fresh: false}))
+            assert.ok(syncDeskSlots())
+            fs.writeFileSync(home + "/hyprctl", "#!/bin/sh\\necho '" + JSON.stringify(
+              liveIds.map(id => ({id, name: String(id), monitor: "A"}))) + "'\\n", {mode: 0o755})
+          }
+          function changesTheToolMakes() {
+            renumberDesks()
+            for (const row of rows) assert.ok(!row.fresh || !liveIds.includes(row.num), "placeholder " + row.num)
+            const [program, ...args] = pendingOrder
+            return child.execFileSync(program, [...args, "--dry-run"], {encoding: "utf8",
+              env: {HOME: home, XDG_RUNTIME_DIR: home, PATH: home + ":/usr/bin:/bin"}}).trim().split("\\n")
+          }
+
+          open([])
+          assert.equal(canAddDesk, false)
+
+          open([1,2,3,4,5,6,7,8,9,10])
+          assert.equal(canAddDesk, false)
+          deleteDesk(4)
+          assert.equal(canAddDesk, true, "the deleted desk's number is free")
+          addDesk()
+          assert.equal(canAddDesk, false)
+          assert.deepEqual(deskSlots, [1,2,3,4,5,6,7,8,9,10])
+          assert.deepEqual(changesTheToolMakes(),
+            ["move:6:5", "move:7:6", "move:8:7", "move:9:8", "move:10:9", "delete:5:4", "add:10"])
+
+          open([1,2,3,4,5,6,7,8], [9,21])
+          deleteDesk(7)
+          addDesk()
+          assert.equal(canAddDesk, true)
+          addDesk()
+          assert.equal(canAddDesk, false)
+          assert.deepEqual(deskSlots, [1,2,3,4,5,6,7,8,10])
+          assert.deepEqual(changesTheToolMakes(), ["delete:8:7", "add:8", "add:10"])
+
+          open([1,2,3,4])
+          deleteDesk(0)
+          deleteDesk(0)
+          addDesk()
+          assert.deepEqual(deskSlots, [1,2,3])
+          assert.equal(changesTheToolMakes().at(-1), "add:3")
+        """)
+
     def test_a_reopened_panel_waits_for_the_previous_rename_and_other_queued_jobs(self):
         self.exercise("Panel.qml", "readRows nextJob", """
           let currentJob = {command:["rename"]}, jobs = [{command:["pin"]}], jobProc = {}

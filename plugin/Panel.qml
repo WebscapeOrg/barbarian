@@ -950,13 +950,14 @@ Panel {
     }
     if (skip >= 0 && !screens.includes(deskScreens[lmW.get(skip).num] || "")) return null
     var available = main ? screenSpares[main] : spareDeskNumbers()
-    var held = new Map()
+    var held = new Map([[main, []]])
     for (var number of baseSlots) {
       var owner = deskScreens[number] || ""
       if (!held.has(owner)) held.set(owner, [])
       held.get(owner).push(number)
     }
-    var freed = main ? held.get(main).length - screens.filter(screen => screen === main).length : 0
+    var staying = screens.filter((screen, index) => screen === main && !fresh.includes(index))
+    var freed = held.get(main).length - staying.length
     var needed = Math.max(0, fresh.length - freed)
     if (needed > available.length) return null
     var placeholder = Math.ceil(Math.max(0, ...liveIds) / deskLimit) * deskLimit
@@ -964,7 +965,7 @@ Panel {
     if (needed) held.get(main).push(...available.slice(0, needed))
     for (var numbers of held.values()) numbers.sort((first, second) => first - second)
     return { slots: screens.map(screen => held.get(screen).shift()), fresh,
-             placeholders: fresh.map((row, index) => main ? placeholder + index + 1 : available[index]),
+             placeholders: fresh.map((row, index) => !main && available[index] || placeholder + index + 1),
              hasRoom: fresh.length < freed + available.length }
   }
 
