@@ -1,41 +1,9 @@
 #!/usr/bin/env bash
-# plugin-uninstall <plugin-id>... — Barbarian's plugin uninstaller (2026-09-28, Dave: "right click
-# on an item and if it is an installed plugin, be able to select Uninstall").
+# plugin-uninstall <plugin-id>...
+# BARBARIAN_UNINSTALL_WAIT and BARBARIAN_UNINSTALL_SETTLE are in seconds.
 #
-# Takes the named plugins' folders out of ~/.config/omarchy/plugins by moving them to the trash
-# (gio trash — the theme grid's rule: destructive things stay reversible), ONE AT A TIME.
-# ⚠️ ONE PROCESS FOR THE WHOLE BATCH, NEVER ONE PER PLUGIN. Four parallel copies once trashed
-#    four folders in the same second and each restarted the shell, and the four concurrent
-#    omarchy-restart-shell loops left FOUR live shells on the bar (2026-09-28). The batch runs
-#    as one: the folders go one after another, each settling BARBARIAN_UNINSTALL_SETTLE
-#    seconds (2) before the next, because every trash rebuilds the shell's whole QML root.
-#
-# ⚠️ AND THIS SCRIPT NEVER RESTARTS THE SHELL. A restart racing the trash's reload crashed
-#    Quickshell outright once (IpcHandler::onPostReload mid-construction, crash jkm78li2mt) —
-#    the reload takes longer than any settle, so they will always be able to overlap. Instead
-#    it leaves the restart-owed stamp that install.sh honours on its next run (a commit, a run
-#    by hand, the machine's self-heal): that path is busy-checked, alone and battle-tested.
-#    The shell's own per-plugin reload ("Local plugin changed, reloading") already discards
-#    the deleted plugin's code; the stamp is for the compiled-cached remainder.
-#
-# ⚠️ A WRITE UNDER ~/.config/omarchy/plugins RELOADS THE WHOLE SHELL, lock screen included
-#    (see install_plugin_file in this repo's install.sh) — and a reload while the session is
-#    LOCKED aborts the shell. The panel cannot be clicked while locked, but a lock can race
-#    the click, so the script refuses then: the folders stay, the entries are already gone,
-#    and the notification says to try again.
-#
-# A desk renumber may be running from the same panel close (desks changed too): it spends a few
-# seconds with the desks parked at spare ids, and a reload inside
-# that window breaks the pass — the same reason install.sh holds off. It is waited out first;
-# a minute is many times the pass's length.
-#
-# BARBARIAN_UNINSTALL_WAIT (10) seconds to wait for the ids to leave the layout files;
-# BARBARIAN_UNINSTALL_SETTLE (2) seconds of quiet between the trashes.
-#
-# Refuses: no id, an id with a slash, a folder that is not an installed plugin (no manifest),
-# any id still named by the layout after the wait, and atlas.arrange itself — the panel
-# never lists itself, and this script lives inside the folder it would be trashing. A batch
-# with one bad id is refused whole: folders only start leaving once every id checks out.
+# Invariant: each trash reloads the whole shell. Validate the batch first, wait for
+# desk renumbering, recheck the lock before each folder and defer restart to install.sh.
 set -u
 
 export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"

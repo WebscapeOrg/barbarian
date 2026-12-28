@@ -1,36 +1,10 @@
 #!/usr/bin/env bash
-# bar-arrange-apply <L|C|R>:<widget-id>[:hidden]... [WS:<id>:<left|center|right>] [DEL:<widget-id>]...
-# Rewrite the LEFT, CENTER and RIGHT sections of ~/.config/omarchy/shell.json to the
-# given order, park ids marked :hidden in ~/.config/omarchy/bar-hidden.json, and place
-# the workspaces strip per the WS directive. Two lanes since 2026-09-01 (Dave asked for
-# icons on the far left); hiding since the same day (Dave: Bluetooth is "noise/clutter
-# 99% of the time but occasionally I want" — a hidden entry is MOVED to the sidecar with
-# its whole settings object, its lane and its position, never deleted). A hidden service,
-# panel or overlay also keeps its id in top-level plugins[], so hiding its icon does not
-# unload the app; the CENTER lane and the WS directive since the same evening
-# (Barbarian's mode toggle: the strip goes
-# far left, centre, or far right — "off" was briefly a mode and turned out to be a typo).
+# bar-arrange-apply <L|CB|C|CE|R>:<widget-id>[:hidden]... [WS:<id>:<section>] [DEL:<widget-id>]...
+# Sections are left, centerBegin, center, centerEnd and right. Older bars fold both flanks into center.
+# DEL removes a plugin from the layout and plugins[]. Each DEL:omarchy.spacer removes one spacer.
+# --recover finishes a pending save. --repair-hidden [--check] restores missing plugin registrations.
 #
-# DEL:<widget-id> (since 2026-09-28) removes an entry outright, wherever it sits — a lane,
-# the sidecar or plugins[] — and is how a plugin's uninstall leaves the bar (bin/plugin-uninstall
-# trashes the folder itself, detached; this script stays the only writer of these files).
-# DEL:omarchy.spacer keeps the older count-based meaning: spacers are fungible, so the
-# panel sends one directive per removed spacer.
-#
-# Entries travel as whole objects, so per-widget settings (the clock's formats, the
-# strip's own config) survive a reorder, a lane change and a hide/show round-trip. Ids
-# in the file but not in the arguments (the invisible atlas.arrange widget itself)
-# keep their place at the end of the lane they were already in. Without a WS directive
-# (a stale pre-mode panel) the strip simply stays where it is. Writes are tmp+rename,
-# so a crash mid-write cannot half-eat the bar.
-#
-# Refuses rather than guesses: an argument that names no current entry (any lane or the
-# sidecar), or names one twice, aborts with both files unchanged.
-#
-# ⚠️ ONE WRITER AT A TIME (2026-11-03). The panel is not the only caller: another plugin's
-# uninstaller sends DEL:<its id> (Magpie Calendar's, hobnob #7398). Each run reads both files and
-# writes them back, so two runs at once would let the later one put back what the earlier took
-# out. A lock beside the files makes the second run wait its turn and read what the first wrote.
+# Invariant: the lock covers recovery, both reads and both writes, including calls from uninstallers.
 set -euo pipefail
 exec 9>"$HOME/.config/omarchy/.bar-arrange-apply.lock"
 flock 9
@@ -38,9 +12,7 @@ pending="$HOME/.config/omarchy/.bar-arrange-pending"
 if [[ $# == 1 && ${1:-} == --recover && ! -e $pending ]]; then
   exit 0
 fi
-# exec, so a caller that kills only the process it started (Python's subprocess timeout does)
-# stops the one doing the work, not a parent that leaves its child writing (hobnob #7403). The
-# lock stays held on fd 9.
+# Invariant: a caller's timeout must stop the writer holding fd 9.
 exec python3 - "$pending" "$@" <<'PY'
 import json, os, sys, tempfile
 from pathlib import Path
@@ -235,21 +207,25 @@ def plugin_kinds_by_id():
 parked_in = {ln: [] for ln in LANES}
 if os.path.exists(side):
     with open(side) as f:
-        sd = json.load(f)
+        hidden_layout = json.load(f)
     if repair_hidden:
-        if not isinstance(sd, dict):
+        if not isinstance(hidden_layout, dict):
             sys.exit(0)
-        rows = [sd.get(key, []) for key in KEYS.values()]
+        rows = [hidden_layout.get(key, []) for key in KEYS.values()]
         if any(not isinstance(lane, list) or any(not isinstance(row, dict)
                or not isinstance(row.get("entry"), dict) for row in lane) for lane in rows):
             sys.exit(0)
     for lane, key in KEYS.items():
-        parked_in[lane if lane in LANES else "C"].extend(sd.get(key, []))
+        parked_in[lane if lane in LANES else "C"].extend(hidden_layout.get(key, []))
 
-# Omarchy unloads a third-party service, panel or overlay when its last shell.json entry
-# leaves the bar. Keep its id in plugins[] while its bar icon is parked. Repair mode brings
-# already-hidden apps back too, and exits before any write when every entry is already right.
 hidden_kinds = plugin_kinds_by_id() if repair_hidden or any(hid for _, _, hid in want) else {}
+
+
+def needs_plugin_entry(widget_id):
+    kinds = hidden_kinds.get(widget_id, [])
+    return any(kind in kinds for kind in ("service", "panel", "overlay"))
+
+
 if repair_hidden:
     plugins = data.get("plugins", [])
     if not isinstance(plugins, list):
@@ -264,21 +240,14 @@ if repair_hidden:
             if wid in seen or wid in enabled or wid in visible:
                 continue
             seen.add(wid)
-            if any(kind in hidden_kinds.get(wid, []) for kind in ("service", "panel", "overlay")):
+            if needs_plugin_entry(wid):
                 want.append((ln, wid, True))
     if not want:
         sys.exit(0)
     if repair_check:
         sys.exit(10)
 
-# The workspaces strip moves whole, driven only by the WS directive — pull it out of
-# every lane and the sidecar before anything else looks at the rows.
-#
-# ⚠️ ONLY WHEN IT IS CHANGING LANE. A strip already in the lane the panel asks for is left
-# exactly where it stands, among the entries the panel never lists. It used to be pulled out
-# and put back at the head of its lane, which on a stock Omarchy bar (left = the menu button,
-# then the workspaces) moved the menu button out of the corner on the first Enter, with no bar
-# change asked for. Found on a stock 4.0.4 machine, 2026-09-20.
+# Invariant: an unmoved strip keeps its position among entries the panel does not display.
 ws_entry = None
 ws_stays = False
 if ws_id:
@@ -325,7 +294,7 @@ for lane, wid, hid in want:
     else:
         sys.exit(f"bar-arrange-apply: '{wid}' is not in the bar or hidden list (or named twice)")
     if hid:
-        if any(kind in hidden_kinds.get(wid, []) for kind in ("service", "panel", "overlay")):
+        if needs_plugin_entry(wid):
             plugins = data.setdefault("plugins", [])
             if not isinstance(plugins, list):
                 sys.exit("bar-arrange-apply: 'plugins' is not a list")
@@ -336,16 +305,6 @@ for lane, wid, hid in want:
         ordered[lane].append(entry)
     pos[lane] += 1
 
-# Whatever was not named stays where it was: an unnamed VISIBLE entry keeps its lane,
-# after the named ones; an unnamed HIDDEN entry stays parked in the sidecar. That second
-# half was missing until 2026-09-01, and a caller that did not know about the sidecar
-# (the pre-hide panel, still rendering out of a stale shell) silently destroyed the
-# hidden Bluetooth entry through it.
-# Deleted spacers: consume unnamed spacer entries from the pool so the leftover
-# pass below drops them instead of preserving them. A deleted plugin id takes its
-# every entry the same way; an id that names nothing is a caller's mistake, refused
-# like any other unknown id rather than silently ignored.
-deleted = []
 configured_plugins = data.get("plugins", [])
 if del_ids and not isinstance(configured_plugins, list):
     sys.exit("bar-arrange-apply: 'plugins' is not a list")
@@ -355,28 +314,23 @@ for wid in del_ids:
                            for item in configured_plugins)
     if not pool and not has_plugin_entry:
         sys.exit(f"bar-arrange-apply: '{wid}' is not in the bar, hidden list or plugins[]")
-    deleted.extend(pool or [])
     configured_plugins = [item for item in configured_plugins
                           if not isinstance(item, dict) or item.get("id") != wid]
 if del_ids and "plugins" in data:
     data["plugins"] = configured_plugins
-sp_pool = pools.get("omarchy.spacer") or []
-for _ in range(del_spacers):
-    if sp_pool:
-        deleted.append(sp_pool.pop(0))
+spacers = pools.get("omarchy.spacer", [])
+del spacers[:del_spacers]
 
-named = [e for ln in LANES for e in ordered[ln]] \
-      + [r["entry"] for ln in LANES for r in parked[ln]]
+# Invariant: equal spacer settings can belong to distinct entries in different lanes.
+remaining = {id(entry) for pool in pools.values() for entry in pool}
 for ln in LANES:
-    leftovers = [e for e in sections[ln]
-                 if not any(e is o for o in named) and not any(e is d for d in deleted)]
+    leftovers = [entry for entry in sections[ln] if id(entry) in remaining]
     lane_rows = ordered[ln] + leftovers
     if ws_id and not ws_stays and ws_place == KEYS[ln]:
         lane_rows = [ws_entry] + lane_rows
     layout[KEYS[ln]] = lane_rows
     for row in parked_in[ln]:
-        if not any(row["entry"] is o for o in named) \
-           and not any(row["entry"] is d for d in deleted):
+        if id(row["entry"]) in remaining:
             parked[ln].append({"index": row.get("index", 0), "entry": row["entry"]})
 
 save_layout(None if repair_hidden else {KEYS[ln]: parked[ln] for ln in LANES}, data)
