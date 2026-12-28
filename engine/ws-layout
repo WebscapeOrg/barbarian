@@ -879,27 +879,7 @@ def take_snapshot(ws):
                for c in [s["win"] for s in steps] + floaters}
     geometry = desk_geometry() if floaters else None
     floats = [float_record(c, details[c["address"]], geometry) for c in floaters]
-    record = {
-        "workspace": ws,
-        "name": name,
-        "format": 2,
-        # In opening order. `after` is the position (in this list) of the window each one is
-        # opened beside, `side` which side of it, `share` the fraction of that cell the existing
-        # side keeps. `at`/`size` are kept for reading, not restoring.
-        "windows": [
-            {
-                **details[s["win"]["address"]],
-                "after": s["after"],
-                "side": s["side"],
-                "share": round(s["share"], 3) if s["share"] is not None else None,
-                "at": s["win"]["at"],
-                "size": s["win"]["size"],
-            }
-            for s in steps
-        ],
-        # Floating windows: no order, no splits — each one's own rectangle (`float_record`).
-        "floating": floats,
-    }
+    record = record_from_steps(ws, name, steps, floats, prepared=details)
     write_record(record)
     unknown = [w["class"] for w in record["windows"] + floats
                if not w["launch"] and not w.get("offer") and not w.get("fresh")]
@@ -944,30 +924,30 @@ def write_record(record):
     features.atomic_write(snap_path(record["workspace"]), body)
 
 
-def record_from_steps(ws, name, steps, floats=()):
-    """A format-2 recording from an opening order (the panel's edits go through here). The
-    floating windows are carried through untouched — an edit to the tiled order must not forget
-    them."""
+def edited_window(window, ws):
     return {
-        "workspace": ws,
-        "name": name,
-        "format": 2,
-        "floating": list(floats),
-        "windows": [
-            {
-                "class": s["win"]["class"],
-                "title": str(s["win"].get("title", ""))[:60],
-                "launch": launcher_or_recorded(s["win"], ws),
-                "after": s["after"],
-                "side": s["side"],
-                "share": round(s["share"], 3) if s.get("share") is not None else None,
-                "at": s["win"].get("at"),
-                "size": s["win"].get("size"),
-                **{key: s["win"][key] for key in ("offer", "fresh", "title_id") if key in s["win"]},
-            }
-            for s in steps
-        ],
+        "class": window["class"],
+        "title": str(window.get("title", ""))[:60],
+        "launch": launcher_or_recorded(window, ws),
+        **{key: window[key] for key in ("offer", "fresh", "title_id") if key in window},
     }
+
+
+def record_from_steps(ws, name, steps, floats=(), *, prepared=None):
+    """Live snapshots have already resolved their launchers. Edits recheck the recorded ones."""
+    windows = []
+    for step in steps:
+        window = step["win"]
+        details = prepared[window["address"]] if prepared is not None else edited_window(window, ws)
+        windows.append({
+            **details,
+            "after": step["after"],
+            "side": step["side"],
+            "share": round(step["share"], 3) if step.get("share") is not None else None,
+            "at": window.get("at"),
+            "size": window.get("size"),
+        })
+    return {"workspace": ws, "name": name, "format": 2, "windows": windows, "floating": list(floats)}
 
 
 # ----------------------------------------------------------------- restore

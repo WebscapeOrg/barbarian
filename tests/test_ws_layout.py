@@ -1239,6 +1239,18 @@ class TerminalPrivacy(unittest.TestCase):
         self.enterContext(mock.patch.object(engine, "on_ws", return_value=self.windows))
         self.path = pathlib.Path(engine.snap_path(1))
 
+    def test_snapshot_and_edit_share_the_format_without_reopening_a_terminal(self):
+        with mock.patch.object(engine, "terminal_session", return_value=("/work", [], None)) as session:
+            engine.take_snapshot(1)
+            saved = engine.read_record(self.path)
+            steps = [{"win": saved["windows"][0], "after": None, "side": None, "share": None}]
+            self.assertEqual(engine.record_from_steps(1, "Desk", steps), saved)
+            session.assert_called_once()
+            steps.append({"win": {"class": "example"}, "after": 0, "side": "r", "share": 0.33333})
+            with mock.patch.object(engine, "launcher_for_win", return_value=None):
+                added = engine.record_from_steps(1, "Desk", steps)["windows"][1]
+            self.assertEqual((added["at"], added["size"], added["share"]), (None, None, 0.333))
+
     def test_running_arguments_never_reach_disk_or_cards(self):
         with mock.patch.object(engine, "terminal_session", return_value=("/work", ["viewer", "private-example"], None)):
             engine.take_snapshot(1)
