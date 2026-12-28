@@ -41,7 +41,7 @@ class PrivateDesktop(unittest.TestCase):
             self.stub(tool, "exit 0")
         self.stub("hyprctl", """case "$1" in
   clients|workspaces|activeworkspace|monitors) cat "$HOME/$1.json" ;;
-  binds) echo '[]' ;;
+  binds|workspacerules) echo '[]' ;;
   getoption) echo 'int: 2' ;;
   *) echo ok ;;
 esac""")

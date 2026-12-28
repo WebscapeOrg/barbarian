@@ -5,13 +5,13 @@ The pass runs against a stand-in for Hyprland's desks here, and was run against 
 
     python3 tests/test_ws_renumber.py
 """
+import contextlib
 import importlib.machinery
 import importlib.util
 import json
 import os
 import re
 import sys
-import socket
 import subprocess
 import tempfile
 import unittest
@@ -34,7 +34,6 @@ def load(tmp):
         loader.exec_module(module)
     module.LOG = tmp / "log"
     module.SNAPSHOTS = tmp / "snapshots"
-    module.SESSION = None
     module.report_order = mock.Mock()
     return module
 
@@ -298,6 +297,10 @@ class Files(unittest.TestCase):
         self.assertEqual((folder / "workspaces-merged").read_text(), "1\t12\tScreen B\n")
 
 
+WORKSPACE_RULE = re.compile(r'hl.workspace_rule\(\{ workspace = "([^"]+)"(?:, persistent = (true|false))?'
+                            r'(?:, monitor = "(\w+)")? \}\)')
+
+
 class StandInHyprland:
     """Desks 1 to 6 with a window on each, the config's rules for them, and Omarchy 4.5's rule that a
     screen takes a desk with windows and a number above ten back in at every reload."""
@@ -310,6 +313,7 @@ class StandInHyprland:
         self.windows = {n: [f"0x{n}"] for n in self.names if n not in empty}
         self.configured = dict(self.names)
         self.persistent = set(self.names)
+        self.rules = set(self.configured)
         self.focused = 3
         self.reloads = 0
         self.made_on = {}
@@ -335,6 +339,7 @@ class StandInHyprland:
     def reload(self):
         self.reloads += 1
         self.persistent = set(self.configured)
+        self.rules = set(self.configured)
         for n, name in self.configured.items():
             self.names.setdefault(n, name)
         for old in sorted(n for n in self.names if n > 10 and self.windows.get(n)) if self.own_ten else []:
@@ -356,10 +361,25 @@ class StandInHyprland:
         self.drop_empty()
         return "ok"
 
+    def make_rule(self, workspace, persistent, monitor):
+        self.rules.add(workspace)
+        if not persistent:
+            return
+        number = int(workspace)
+        if persistent == "false":
+            self.persistent.discard(number)
+            self.drop_empty()
+            return
+        self.names[number] = workspace
+        self.persistent.add(number)
+        self.made_on[number] = monitor
+
     def answer(self, what, code="", *_):
         if what == "workspaces":
             return json.dumps([{"id": n, "name": name, "monitor": self.screen(n),
                                 "ispersistent": n in self.persistent} for n, name in self.names.items()])
+        if what == "workspacerules":
+            return json.dumps([{"workspaceString": str(workspace)} for workspace in self.rules])
         if what == "monitors":
             shown = {"A": self.focused, "B": self.shown_beside}
             return json.dumps([{"name": screen, "activeWorkspace": {"id": n}} for screen, n in shown.items() if n])
@@ -387,14 +407,9 @@ class StandInHyprland:
                 held[:] = [address for address in held if address != found[2]]
             self.windows[int(found[1])].append(found[2])
             return "ok"
-        if found := re.fullmatch(r'hl.workspace_rule\(\{ workspace = "(\d+)", persistent = true, monitor = "(\w+)" \}\)', code):
-            self.names[int(found[1])] = found[1]
-            self.persistent.add(int(found[1]))
-            self.made_on[int(found[1])] = found[2]
-            return "ok"
-        if found := re.fullmatch(r'hl.workspace_rule\(\{ workspace = "(\d+)", persistent = false \}\)', code):
-            self.persistent.discard(int(found[1]))
-            self.drop_empty()
+        if code and not WORKSPACE_RULE.sub("", code).strip():
+            for rule in WORKSPACE_RULE.findall(code):
+                self.make_rule(*rule)
             return "ok"
         if code.startswith("hl.config("):
             return "ok"
@@ -406,63 +421,66 @@ class Pass(unittest.TestCase):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.m = load(self.tmp)
 
-    def listen_for_reloads(self):
-        self.m.SESSION = self.tmp
-        observers = []
-        start = self.m.subprocess.Popen
+    def unconfigured_desks(self):
+        desks = StandInHyprland(False)
+        desks.configured.clear()
+        desks.persistent.clear()
+        desks.rules.clear()
+        return desks
 
-        def watch(*args, **kwargs):
-            observer = start(*args, **kwargs)
-            observers.append(observer)
-            self.addCleanup(observer.wait, timeout=5)
-            self.addCleanup(observer.terminate)
-            return observer
+    def panel(self, desks):
+        with mock.patch.object(self.m, "hyprctl", desks.hyprctl):
+            return self.m.panel_info({w["id"]: w for w in self.m.query("workspaces")})
 
-        events = self.enterContext(socket.socket(socket.AF_UNIX))
-        events.bind(str(self.tmp / ".socket2.sock"))
-        events.listen()
-        events.settimeout(5)
-        self.enterContext(mock.patch.object(self.m.subprocess, "Popen", watch))
-        return events, observers
+    def temporary(self, desks):
+        with mock.patch.object(self.m, "hyprctl", desks.hyprctl):
+            return sorted(self.m.temporary_desks())
 
     def test_session_desks_expire_at_reload_even_if_the_number_becomes_configured(self):
-        desks = StandInHyprland(False)
-        desks.configured.clear()
-        desks.persistent.clear()
-        events, observers = self.listen_for_reloads()
+        desks = self.unconfigured_desks()
         with mock.patch.object(self.m, "hyprctl", desks.hyprctl):
             self.m.make_desks({7: "New"}, "A")
-            workspaces = {w["id"]: w for w in self.m.query("workspaces")}
-            self.assertTrue(workspaces[7]["ispersistent"])
-            self.assertEqual(len(observers), 1)
-            with events.accept()[0] as connection:
-                panel = self.m.panel_info(workspaces)
-                self.assertTrue(panel["editable"])
-                self.assertEqual([desk["id"] for desk in panel["desks"]], list(range(1, 8)))
+            self.assertEqual(desks.persistent, {7})
+            panel = self.panel(desks)
+            self.assertTrue(panel["editable"])
+            self.assertEqual([desk["id"] for desk in panel["desks"]], list(range(1, 8)))
+            self.m.run_hooks({1: 2}, {}, {})
+            desks.configured[7] = "Configured"
+            desks.reload()
+            self.assertFalse(self.panel(desks)["editable"])
+            with self.assertRaisesRegex(self.m.Failure, "executable.*hook"):
                 self.m.run_hooks({1: 2}, {}, {})
-                connection.sendall(b"workspacev2>>2,Two\nconfigreloaded>>\n")
-                observers[0].wait(timeout=5)
-                self.assertFalse(self.m.panel_info(workspaces)["editable"])
-                with self.assertRaisesRegex(self.m.Failure, "executable.*hook"):
-                    self.m.run_hooks({1: 2}, {}, {})
+
+    def test_a_reload_at_any_moment_never_leaves_an_unmarked_session_desk(self):
+        made = []
+        for requests_before_reload in range(6):
+            desks = self.unconfigured_desks()
+            requests = []
+
+            def hyprctl(*args):
+                if len(requests) == requests_before_reload:
+                    desks.reload()
+                requests.append(args)
+                return desks.hyprctl(*args)
+
+            with self.subTest(requests_before_reload=requests_before_reload):
+                with mock.patch.object(self.m, "hyprctl", hyprctl), contextlib.suppress(self.m.Failure):
+                    self.m.make_desks({7: "Garden", 8: "Hall"}, "A")
+                self.assertEqual(self.temporary(desks), sorted(desks.persistent))
+                self.assertTrue(self.panel(desks)["editable"])
+                made.append(sorted(desks.persistent))
+        self.assertEqual(made, [[7, 8], [7, 8], [], [8], [], [7, 8]])
 
     def test_a_second_addition_keeps_the_first_empty_session_desk(self):
-        desks = StandInHyprland(False)
-        desks.configured.clear()
-        desks.persistent.clear()
-        events, observers = self.listen_for_reloads()
+        desks = self.unconfigured_desks()
         self.renumber(desks, "1,2,3,4,5,6,7", True, add=["7:Garden"])
-        with events.accept()[0] as previous:
-            self.assertEqual(self.m.temporary_desks(), [7])
-            self.renumber(desks, "1,2,3,4,5,6,7,8", True, add=["8:Hall"])
-            with events.accept()[0]:
-                previous.sendall(b"configreloaded>>\n")
-                observers[0].wait(timeout=5)
-                self.assertEqual(self.m.temporary_desks(), [7, 8])
-            observers[1].wait(timeout=5)
-            self.assertEqual(self.m.temporary_desks(), [])
+        self.assertEqual(self.temporary(desks), [7])
+        self.renumber(desks, "1,2,3,4,5,6,7,8", True, add=["8:Hall"])
+        self.assertEqual(self.temporary(desks), [7, 8])
         self.assertEqual(desks.persistent, {7, 8})
         self.assertEqual(desks.names[7], "Garden")
+        desks.reload()
+        self.assertEqual(self.temporary(desks), [])
 
     def test_a_new_desks_auto_image_uses_a_real_slot_after_a_swap(self):
         desks = StandInHyprland(False, on_b=(11,))

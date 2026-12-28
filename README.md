@@ -90,8 +90,8 @@ reaches it. `plugin/bin/ws-renumber` does it in one pass after the panel closes:
 - a new desk is made last, once the others have their numbers: by the config reload, where a
   hook wrote it into the config, or otherwise as a persistent workspace that lasts until
   Hyprland next reloads its config (with nowhere to write it down, an empty desk cannot outlive
-  that). Barbarian keeps these temporary desks through its own rearrangements. A listener
-  on Hyprland's event socket releases their session record when the configuration reloads.
+  that). Barbarian keeps these temporary desks through its own rearrangements. Each is marked
+  by a second workspace rule in Hyprland, which the same reload clears.
 
 The layout engine and Undo share the renumber tool's recording lock.
 A command started by a hook takes the lock itself if the pass has ended.

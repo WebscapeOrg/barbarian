@@ -73,7 +73,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -89,9 +88,9 @@ SNAPSHOTS = Path(os.environ.get("WS_LAYOUT_SNAPS") or HOME / ".config/omarchy/wo
 NUMBERS_PER_SCREEN = 10
 INSTANCE = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR")
-SESSION = Path(RUNTIME_DIR) / "hypr" / INSTANCE if INSTANCE and RUNTIME_DIR else None
 HOOKS = Path(os.environ.get("WS_RENUMBER_HOOKS") or HOME / ".config/omarchy/hooks")
 HOOK_NAME = "workspaces-renumbered"
+TEMPORARY_DESK = "name:barbarian-temporary-"
 LOG = HOME / ".local/state/omarchy/barbarian-renumber.log"
 NUMBER_CHANGE_EVENT = b"changeworkspaceid"
 RELOAD_SETTLE_SECONDS = float(os.environ.get("WS_RENUMBER_SETTLE") or "1.0")
@@ -339,33 +338,15 @@ def hook_scripts():
 
 
 def temporary_desks():
-    if not SESSION:
-        return []
-    try:
-        with (SESSION / "barbarian-desks").open() as marker:
-            try:
-                fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return json.load(marker)
-    except FileNotFoundError:
-        pass
-    return []
+    marks = (rule["workspaceString"] for rule in query("workspacerules"))
+    return [int(mark.removeprefix(TEMPORARY_DESK)) for mark in marks if mark.startswith(TEMPORARY_DESK)]
 
 
-def remember_temporary(numbers):
-    if not SESSION or not numbers:
-        return
-    # Invariant: the lock lasts only until the next config reload or compositor exit, even if the panel restarts.
-    with socket.socket(socket.AF_UNIX) as events:
-        events.connect(str(SESSION / ".socket2.sock"))
-        pending = SESSION / "barbarian-desks.new"
-        with pending.open("w") as marker:
-            json.dump(sorted(numbers), marker)
-            marker.flush()
-            fcntl.flock(marker, fcntl.LOCK_EX)
-            subprocess.Popen(["grep", "-q", "^configreloaded>>"], stdin=events, pass_fds=(marker.fileno(),),
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            pending.replace(SESSION / "barbarian-desks")
+def make_temporary_desk(number, monitor):
+    # Invariant: one request makes the mark and the desk, so a config reload always drops both together.
+    monitor_rule = f", monitor = {lua_string(monitor)}" if monitor else ""
+    evaluate(f'hl.workspace_rule({{ workspace = "{TEMPORARY_DESK}{number}" }}) '
+             f'hl.workspace_rule({{ workspace = "{number}", persistent = true{monitor_rule} }})')
 
 
 def configured_desks(workspaces):
@@ -652,11 +633,9 @@ def make_desks(adds, monitor, returning=None):
     if not planned:
         return
     persistent = {workspace["id"] for workspace in query("workspaces") if workspace.get("ispersistent")}
-    remember_temporary(set(planned) - persistent)
     for number, (name, monitor) in sorted(planned.items()):
         if number not in persistent:
-            monitor_rule = f", monitor = {lua_string(monitor)}" if monitor else ""
-            evaluate(f'hl.workspace_rule({{ workspace = "{number}", persistent = true{monitor_rule} }})')
+            make_temporary_desk(number, monitor)
             log(f"desk {number}: made for this session (the config does not name it)")
         dispatch(f'hl.dsp.workspace.rename({{ workspace = "{number}", name = {lua_string(name or str(number))} }})')
         log(f"desk {number}: added" + (f" as {name}" if name else ""))
