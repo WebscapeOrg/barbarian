@@ -366,7 +366,7 @@ class PanelActions(unittest.TestCase):
 
     def test_quick_app_completion_preserves_a_new_draft_and_a_failed_save(self):
         self.exercise("Reptile.qml", "run runFinished", """
-          let draft = {name:"oak"}, busy = false, listProc = {}, runProc = {}, tool = "app"
+          let draft = {name:"oak"}, busy = false, editing = false, listProc = {}, runProc = {}, tool = "app"
           let submittedDraft = null, q = s => s, note = "", reset = () => draft = null, load = () => {}
           run(["set", "{}"])
           assert.equal(submittedDraft, draft)
@@ -380,6 +380,14 @@ class PanelActions(unittest.TestCase):
           run(["remove","oak"])
           runFinished(0, "")
           assert.equal(draft.name, "ash")
+          run(["remove","ash"])
+          runFinished(0, "")
+          assert.equal(draft.name, "ash")
+          editing = true
+          run(["remove","ash"])
+          runFinished(0, "")
+          assert.equal(draft, null)
+          draft = {name:"pine"}
           run(["set", "{}"])
           runFinished(0, "")
           assert.equal(draft, null)
@@ -705,9 +713,13 @@ class PanelActions(unittest.TestCase):
     def test_opening_either_panel_only_reads_the_desk_order(self):
         self.exercise("Panel.qml", "readRows", """
           let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag, reptilePanel = {renumbering: false}
+          let bgPicking = 3, wsEditing = 2, tileMenuOpen = true, tileMenu = {close() {tileMenuOpen = false}}
           let confirmOpen, confirmAction, gestureState, changeDepth, undoNote, dirty, cancelled, motto = 0
           let readProc = {}, applyProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move', desksOnTheMove
           handle()
+          assert.equal(bgPicking, -1)
+          assert.equal(wsEditing, -1)
+          assert.equal(tileMenuOpen, false)
           assert.equal(readProc.command[5], 'move')
           assert.match(readProc.command[2], /"[$]2" --panel/)
           assert.doesNotMatch(readProc.command[2], /--order|--delete|--add/)
@@ -770,6 +782,7 @@ class PanelActions(unittest.TestCase):
     def test_a_desk_message_is_shown_until_the_panel_that_showed_it_closes(self):
         self.exercise("Panel.qml", "", """
           let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag, motto = 0, readRows = () => {}
+          let tileMenu = {close() {}}
           let confirmOpen, confirmAction, gestureState, changeDepth, undoNote, dirty, cancelled
           let loadError = 'Could not read the bar.', deskError = 'Could not move ws2.json.'
           handle()
@@ -784,6 +797,28 @@ class PanelActions(unittest.TestCase):
           handle()
           assert.equal(deskError, '')
         """, "onOpenedChanged:")
+
+    def test_desk_name_and_undo_follow_the_editor_result(self):
+        self.exercise("Panel.qml", "wsRename applyRename displayName", """
+          let desk = {num:3, name:"Studio", rawName:"Studio"}, finish, history
+          let rowForWs = number => number === 3 ? 0 : -1
+          let lmW = {get: () => desk, setProperty: (_,key,value) => desk[key] = value}
+          let runJob = (command, confirm) => finish = confirm
+          let record = (label, undo, redo, deferred) => history = {label, undo, redo, deferred}
+          wsRename(3, "Workshop")
+          assert.equal(desk.name, "Studio")
+          assert.equal(history, undefined)
+          finish()
+          assert.equal(desk.name, "Workshop")
+          assert.equal(history.deferred, true)
+          let done = false
+          history.undo(() => done = true)
+          assert.equal(desk.name, "Workshop")
+          assert.equal(done, false)
+          finish()
+          assert.equal(done, true)
+          assert.equal(desk.name, "Studio")
+        """)
 
     def test_a_drag_that_outlasts_a_new_order_ends_with_the_desks_read_again(self):
         self.exercise("Panel.qml", "readAgainAfterOrder endGesture", """

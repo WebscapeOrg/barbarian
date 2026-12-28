@@ -1095,21 +1095,25 @@ Panel {
     var m = rowForWs(n)
     if (name === "" || m < 0) return
     if (lmW.get(m).fresh) { renameFreshDesk(m, name); return }
-    var before = lmW.get(m).rawName, shown = lmW.get(m).name
-    if (name === before) return
-    applyRename(n, name)
-    record("Rename " + shown,
-      function() { applyRename(n, before) },
-      function() { applyRename(n, name) })
+    if (name === lmW.get(m).rawName) return
+    applyRename(n, name, function(before, shown) {
+      record("Rename " + shown,
+        function(done) { applyRename(n, before, done) },
+        function(done) { applyRename(n, name, done) }, true)
+    })
   }
 
   // An empty name gives the desk back its bare number (workspace-edit's rule).
-  function applyRename(n, raw) {
-    runJob(["sh", "-c", '"$HOME/.local/bin/workspace-edit" set "$0" --name "$1"', String(n), String(raw || "")])
-    var m = rowForWs(n)
-    if (m < 0) return
-    lmW.setProperty(m, "rawName", String(raw || ""))
-    lmW.setProperty(m, "name", displayName(n, raw))
+  function applyRename(number, raw, confirmed) {
+    var name = String(raw || "")
+    runJob(["sh", "-c", '"$HOME/.local/bin/workspace-edit" set "$0" --name "$1"', String(number), name], function() {
+      var index = rowForWs(number)
+      if (index < 0) return
+      var before = lmW.get(index).rawName, shown = lmW.get(index).name
+      lmW.setProperty(index, "rawName", name)
+      lmW.setProperty(index, "name", displayName(number, name))
+      confirmed(before, shown)
+    })
   }
   function openBgPicker(n, name, pin) {
     if (isFresh(n)) return
@@ -1528,6 +1532,9 @@ Panel {
     changeDepth = 0
     undoNote = ""
     if (opened) {
+      wsEditing = -1
+      bgPicking = -1
+      tileMenu.close()
       dirty = false
       cancelled = false
       motto++

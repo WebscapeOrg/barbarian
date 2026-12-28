@@ -1126,7 +1126,8 @@ Panel {
     function run(args) {
       if (busy || listProc.running) return
       busy = true
-      submittedDraft = args[0] === "set" || args[1] === draft.name ? draft : null
+      var removingEdit = args[0] === "remove" && editing && args[1] === draft.name
+      submittedDraft = args[0] === "set" || removingEdit ? draft : null
       var cmd = tool
       for (var i = 0; i < args.length; i++) cmd += " " + q(args[i])
       runProc.command = ["sh", "-c", cmd + " 2>&1"]
