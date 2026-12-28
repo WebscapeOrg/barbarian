@@ -1445,9 +1445,17 @@ document.addEventListener("click", e => {
 });
 
 document.getElementById("copy-claude").addEventListener("click", () => {
+  const version = ++copyVersion;
   const rows = Object.keys(ROLES).filter(changed);
   const status = document.getElementById("copy-status");
-  if (!rows.length) { status.textContent = "no changes yet"; setTimeout(() => status.textContent = "", 1800); return; }
+  clearTimeout(clearCopyStatus);
+  status.textContent = "";
+  function report(message, duration = 3000) {
+    if (version !== copyVersion) return;
+    status.textContent = message;
+    clearCopyStatus = setTimeout(() => status.textContent = "", duration);
+  }
+  if (!rows.length) return report("No changes yet", 1800);
   const lines = rows.map(k => `- ${ROLES[k].label}: ${pickDescr(k)} — was ${recipeText(k)}`);
   const json = {};
   rows.forEach(k => {
@@ -1458,19 +1466,26 @@ document.getElementById("copy-claude").addEventListener("click", () => {
   });
   const text = "Barbarian styling — picked in the mock editor (previewed in " + theme + "):\n\n" +
     lines.join("\n") +
-    "\n\nApply these to the Barbarian panel (tinkerbell.arrange). Bind to the shell token where one is named so every theme keeps working; a hex is a deliberate baked-in pick.\n\n" +
+    "\n\nApply these to the Barbarian panel (atlas.arrange). Use the named shell colours so the choices follow the theme. Keep explicit hex colours fixed.\n\n" +
     "JSON: " + JSON.stringify(json);
-  const done = () => { status.textContent = "copied ✓ — paste it to Claude"; setTimeout(() => status.textContent = "", 3000); };
+  const done = () => report("Copied");
+  function retry() {
+    if (version !== copyVersion) return;
+    if (fallbackCopy(text)) done();
+    else report("Could not copy. Try again.");
+  }
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
-  } else fallbackCopy(text, done);
+    navigator.clipboard.writeText(text).then(done, retry);
+  } else retry();
 });
-function fallbackCopy(text, done) {
+let copyVersion = 0, clearCopyStatus;
+function fallbackCopy(text) {
   const ta = document.createElement("textarea");
   ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
   document.body.appendChild(ta); ta.select();
-  try { document.execCommand("copy"); done(); } catch (e) {}
-  document.body.removeChild(ta);
+  try { return document.execCommand("copy"); }
+  catch { return false; }
+  finally { document.body.removeChild(ta); }
 }
 
 buildSwatches();
