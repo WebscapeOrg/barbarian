@@ -1452,6 +1452,7 @@ Panel {
       if (!reptilePanel.renumbering) return
       reptilePanel.dirtyList = []
       reptilePanel.renumbering = false
+      if (reptilePanel.opened) reptilePanel.load()
       root.deskError = "Barbarian could not confirm the new desk order."
     }
   }

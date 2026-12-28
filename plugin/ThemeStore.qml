@@ -11,15 +11,37 @@ Item {
   property var themes: []
   property bool loaded: false
   property bool busy: false
+  property bool reloadPending: false
   property string message: ""
   property bool messageIsError: false
 
   readonly property string pickerSignature: Quickshell.env("HOME") + "/.cache/omarchy/theme-selector/fast-signature"
 
   function reload() {
-    if (!helper || listProc.running) return
+    if (!helper) return
+    if (listProc.running) {
+      reloadPending = true
+      return
+    }
+    reloadPending = false
     listProc.command = [helper, "list"]
     listProc.running = true
+  }
+
+  function listFinished(status, text) {
+    if (reloadPending) {
+      Qt.callLater(reload)
+      return
+    }
+    var parsed = null
+    try { parsed = JSON.parse(text) } catch (e) {}
+    if (status === 0 && Array.isArray(parsed)) {
+      themes = parsed
+    } else {
+      message = "Could not read the themes folder"
+      messageIsError = true
+    }
+    loaded = true
   }
 
   function removeTheme(theme) { run(["remove", theme.slug]) }
@@ -45,17 +67,7 @@ Item {
   Process {
     id: listProc
     stdout: StdioCollector { id: listOut; waitForEnd: true }
-    onExited: function(exitCode) {
-      var parsed = null
-      try { parsed = JSON.parse(String(listOut.text || "[]")) } catch (e) { parsed = null }
-      if (exitCode === 0 && Array.isArray(parsed)) {
-        store.themes = parsed
-      } else {
-        store.message = "Could not read the themes folder"
-        store.messageIsError = true
-      }
-      store.loaded = true
-    }
+    onExited: function(exitCode) { store.listFinished(exitCode, listOut.text) }
   }
 
   Process {

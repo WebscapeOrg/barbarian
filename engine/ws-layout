@@ -2388,7 +2388,11 @@ def command():
         return 0
     if sys.argv[1] == "edit":
         edit(int(sys.argv[2]), sys.argv[3], sys.argv[4:])
-        print(json.dumps(desks_json()))
+        try:
+            print(json.dumps(desks_json()))
+        except (OSError, ValueError, KeyError, TypeError):
+            print(json.dumps({"saved": True}))
+            raise
         return 0
     if sys.argv[1] == "columns":
         want = int(sys.argv[2]) if len(sys.argv) > 2 else None

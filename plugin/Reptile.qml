@@ -96,7 +96,9 @@ Panel {
   property bool picking: false
   property var adding: null
   property int addAnchor: -1
-  property bool busy: false
+  property var deskWrite: null
+  property bool reloadPending: false
+  readonly property bool busy: deskWrite !== null || readProc.running || reloadPending || renumbering
   // Which tab is showing: 0 the desks, 1 the quick apps, 2 the features.
   property int tab: 0
   property var featureValues: ({})
@@ -239,16 +241,35 @@ Panel {
   function q(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
 
   function load() {
-    if (readProc.running) return
+    if (readProc.running || deskWrite || renumbering) {
+      reloadPending = true
+      return
+    }
+    reloadPending = false
     readProc.command = ["sh", "-c", tool + " desks"]
     readProc.running = true
   }
 
+  function readFinished(status, text, error) {
+    if (reloadPending || renumbering) {
+      Qt.callLater(load)
+      return
+    }
+    if (status === 0) takeModel(text)
+    else {
+      desk = 0
+      loadError = error.trim() || "Could not read the desk recordings."
+    }
+  }
+
   function takeModel(text) {
     try {
-      model = JSON.parse(text)
+      var next = JSON.parse(text)
+      if (!Array.isArray(next.desks) || !Array.isArray(next.screen)) throw new Error("invalid desk data")
+      model = next
       loadError = ""
     } catch (e) {
+      desk = 0
       loadError = "Could not read the desk recordings."
       return
     }
@@ -259,12 +280,29 @@ Panel {
   // whole model again, so the board redraws from what is actually on disk.
   function edit(args) {
     if (busy || desk === 0) return
-    busy = true
+    deskWrite = {kind: "edit", desk: desk}
     var cmd = tool + " edit " + desk
     for (var i = 0; i < args.length; i++) cmd += " " + q(args[i])
     editProc.command = ["sh", "-c", cmd]
     editProc.running = true
-    markDirty(desk)
+  }
+
+  function editFinished(status, text, error) {
+    var changed = deskWrite.desk
+    deskWrite = null
+    if (status === 0) {
+      markDirty(changed)
+      if (!reloadPending) takeModel(text)
+    } else {
+      var saved = false
+      try { saved = JSON.parse(text).saved === true } catch (e) {}
+      if (saved) {
+        markDirty(changed)
+        desk = 0
+      }
+      loadError = (saved ? "Layout saved. " : "") + (error.trim() || "Could not update the layout.")
+    }
+    if (reloadPending) load()
   }
 
   function removeAt(i) { edit(["remove", String(i)]) }
@@ -313,29 +351,28 @@ Panel {
   // The arrow: go to the desk and put it back now. Cleared from the dirty list FIRST — the
   // restore focuses that desk, which is the very event the next-visit watcher acts on.
   function applyNow() {
-    if (desk === 0 || !featureEnabled("restore_layouts")) return
+    if (desk === 0 || busy || actProc.running || !featureEnabled("restore_layouts")) return
     clearDirty(desk)
     actProc.command = ["sh", "-c", tool + " restore " + desk]
     actProc.running = true
   }
   // The floppy: record the desk as it is right now (HYPER+S from here), then redraw.
-  property int savingDesk: 0
-
   function saveNow() {
     if (desk === 0 || busy) return
-    busy = true
-    savingDesk = desk
+    deskWrite = {kind: "snapshot", desk: desk}
     saveProc.command = ["sh", "-c", tool + " snapshot --quiet " + desk]
     saveProc.running = true
   }
 
   function saveFinished(status, error) {
-    busy = false
+    var saved = deskWrite.desk
+    deskWrite = null
     if (status !== 0) {
       loadError = error.trim() || "Could not save this desk."
+      if (reloadPending) load()
       return
     }
-    clearDirty(savingDesk)
+    clearDirty(saved)
     load()
   }
 
@@ -360,18 +397,14 @@ Panel {
     id: readProc
     stdout: StdioCollector { id: deskOutput; waitForEnd: true }
     stderr: StdioCollector { id: deskError; waitForEnd: true }
-    onExited: function(status) {
-      if (status === 0) root.takeModel(deskOutput.text)
-      else root.loadError = deskError.text.trim() || "Could not read the desk recordings."
-    }
+    onExited: function(status) { root.readFinished(status, deskOutput.text, deskError.text) }
   }
 
   Process {
     id: editProc
-    stdout: StdioCollector {
-      onStreamFinished: { root.takeModel(text); root.busy = false }
-    }
-    onRunningChanged: if (!running) root.busy = false
+    stdout: StdioCollector { id: editOutput; waitForEnd: true }
+    stderr: StdioCollector { id: editError; waitForEnd: true }
+    onExited: function(status) { root.editFinished(status, editOutput.text, editError.text) }
   }
 
   // Restores and focus changes — each tool call toasts for itself, nothing is echoed here.
@@ -391,7 +424,7 @@ Panel {
     function onRawEvent(event) {
       if (!event || event.name !== "workspacev2") return
       var id = parseInt(String(event.data).split(",")[0], 10)
-      if (root.renumbering || isNaN(id) || (saveProc.running && id === root.savingDesk) || !root.isDirty(id) || visitProc.running) return
+      if (root.renumbering || isNaN(id) || (root.deskWrite && id === root.deskWrite.desk) || !root.isDirty(id) || visitProc.running) return
       root.clearDirty(id)
       visitProc.command = ["sh", "-c", root.tool + " restore --on-visit " + id]
       visitProc.running = true
@@ -1005,6 +1038,7 @@ Panel {
     property string closeError: ""
     property string closeErrorApp: ""
     property bool listReloadPending: false
+    property var submittedDraft: null
     property bool closeFocusPending: false
     property var apps: []
     property string note: ""
@@ -1089,10 +1123,19 @@ Panel {
     function run(args) {
       if (busy || listProc.running) return
       busy = true
+      submittedDraft = args[0] === "set" || args[1] === draft.name ? draft : null
       var cmd = tool
       for (var i = 0; i < args.length; i++) cmd += " " + q(args[i])
       runProc.command = ["sh", "-c", cmd + " 2>&1"]
       runProc.running = true
+    }
+
+    function runFinished(status, text) {
+      if (status !== 0) note = text.trim().replace(/^quick-app:\s*/, "") || "Could not update the app shortcut."
+      else if (draft === submittedDraft) reset()
+      submittedDraft = null
+      busy = false
+      load()
     }
 
     function blank() {
@@ -1403,17 +1446,8 @@ Panel {
 
     Process {
       id: runProc
-      stdout: StdioCollector {
-        waitForEnd: true
-        onStreamFinished: {
-          var out = String(text).trim()
-          if (out) qa.note = out.replace(/^quick-app:\s*/, "")
-          else qa.reset()
-          qa.busy = false
-          qa.load()
-        }
-      }
-      onRunningChanged: if (!running) qa.busy = false
+      stdout: StdioCollector { id: runOutput; waitForEnd: true }
+      onExited: function(status) { qa.runFinished(status, runOutput.text) }
     }
 
     Process {
@@ -2041,6 +2075,7 @@ Panel {
             PanelActionButton {
               iconText: root.iconSave
               visible: root.tab === 0
+              enabled: !root.busy && root.desk !== 0
               tooltipText: "Record " + root.deskName + " as it is now (HYPER+S there)"
               foreground: root.foreground
               hoverColor: root.accent
@@ -2052,7 +2087,7 @@ Panel {
             PanelActionButton {
               iconText: root.iconRestore
               visible: root.tab === 0
-              enabled: root.featureEnabled("restore_layouts")
+              enabled: !root.busy && !actProc.running && root.featureEnabled("restore_layouts")
               opacity: enabled ? 1 : 0.45
               tooltipText: enabled ? "Go to " + root.deskName + " and put it back now (HYPER+R there)"
                                    : "Layout restoration is off in Features"
@@ -2179,6 +2214,7 @@ Panel {
           Item {
             id: board
             visible: !root.picking
+            enabled: !root.busy
             width: parent.width
             height: Math.round(width * root.model.screen[1] / Math.max(1, root.model.screen[0]))
 
@@ -2496,6 +2532,7 @@ Panel {
           // then every app a recording can name. A click picks and hands back to the board.
           Column {
             visible: root.picking
+            enabled: !root.busy
             width: parent.width
             spacing: 0
 
@@ -2605,6 +2642,7 @@ Panel {
 
             Button {
               text: root.adding ? "× cancel adding" : "+ add a window"
+              enabled: !root.busy
               bordered: true
               foreground: root.foreground
               background: bar ? bar.background : Commons.Color.background

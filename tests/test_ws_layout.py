@@ -1089,6 +1089,15 @@ class RecordingSafety(unittest.TestCase):
         self.original = '{"workspace":1,"windows":[{"class":"editor","at":[0,0],"size":[200,100]}]}'
         self.path.write_text(self.original)
 
+    def test_edit_reports_a_committed_change_if_refreshing_the_other_desks_fails(self):
+        with mock.patch.object(engine.sys, "argv", ["ws-layout", "edit", "1", "remove", "0"]), \
+             mock.patch.object(engine, "desks_json", side_effect=ValueError("Cannot read desk 2")), \
+             contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(engine.main(), 1)
+        self.assertEqual(engine.read_record(self.path)["windows"], [])
+        self.assertIn("Cannot read desk 2", err.getvalue())
+        self.assertEqual(json.loads(out.getvalue()), {"saved": True})
+
     def test_snapshot_uses_one_measurement_for_all_floating_windows(self):
         windows = [dict(WindowIdentity.win("Folder", "0x1", "org.gnome.Nautilus"), floating=True),
                    dict(WindowIdentity.win("Notes", "0x2", "bluebubbles"), floating=True)]

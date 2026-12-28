@@ -277,10 +277,94 @@ class PanelActions(unittest.TestCase):
           assert.equal(scans, 2)
         """)
 
+    def test_unsuccessful_edit_does_not_schedule_a_restore_or_change_the_board(self):
+        self.exercise("Reptile.qml", "edit q editFinished", """
+          let desk = 2, dirty = [], busy = false, tool = 'layout', editProc = {}, loadError = ""
+          let deskWrite = null, reloadPending = false, model = "old", load = () => {}
+          let markDirty = n => dirty.push(n), takeModel = text => model = text
+          edit(["remove", "0"])
+          assert.deepEqual(dirty, [])
+          desk = 3
+          editFinished(1, "", "No space")
+          assert.equal(model, "old")
+          assert.equal(loadError, "No space")
+          assert.equal(deskWrite, null)
+          assert.deepEqual(dirty, [])
+          edit(["swap", "0", "1"])
+          desk = 4
+          editFinished(0, "new", "")
+          assert.deepEqual(dirty, [3])
+          assert.equal(model, "new")
+          edit(["remove", "0"])
+          editFinished(1, '{"saved":true}', "Cannot read the other desk")
+          assert.deepEqual(dirty, [3,4])
+          assert.match(loadError, /saved/i)
+        """)
+
+    def test_desk_reads_during_a_new_order_wait_and_do_not_display_the_old_order(self):
+        self.exercise("Reptile.qml", "load readFinished", """
+          let readProc = {running: true}, deskWrite = null, renumbering = true
+          let tool = "layout", reloadPending = false, seen = [], takeModel = data => seen.push(data)
+          let later = [], Qt = {callLater: fn => later.push(fn)}
+          load()
+          assert.equal(reloadPending, true)
+          readProc.running = false
+          readFinished(0, "stale", "")
+          assert.deepEqual(seen, [])
+          later.splice(0).forEach(fn => fn())
+          assert.equal(readProc.running, false)
+          renumbering = false
+          load()
+          assert.equal(readProc.running, true)
+          readProc.running = false
+          readFinished(0, "new", "")
+          assert.deepEqual(seen, ["new"])
+        """)
+
+    def test_action_completion_queues_a_fresh_theme_list_and_skips_stale_results(self):
+        self.exercise("ThemeStore.qml", "reload listFinished", """
+          let listProc = {running: true}, helper = "themes", reloadPending = false
+          let themes = ["current"], loaded = true, message = "", messageIsError = false
+          let later = [], Qt = {callLater: fn => later.push(fn)}
+          reload()
+          reload()
+          assert.equal(reloadPending, true)
+          listProc.running = false
+          listFinished(0, '["stale"]')
+          assert.deepEqual(themes, ["current"])
+          assert.equal(later.length, 1)
+          later[0]()
+          assert.equal(listProc.running, true)
+          listProc.running = false
+          listFinished(0, '["new"]')
+          assert.deepEqual(themes, ["new"])
+        """)
+
+    def test_quick_app_completion_preserves_a_new_draft_and_a_failed_save(self):
+        self.exercise("Reptile.qml", "run runFinished", """
+          let draft = {name:"oak"}, busy = false, listProc = {}, runProc = {}, tool = "app"
+          let submittedDraft = null, q = s => s, note = "", reset = () => draft = null, load = () => {}
+          run(["set", "{}"])
+          assert.equal(submittedDraft, draft)
+          runFinished(1, "")
+          assert.equal(draft.name, "oak")
+          assert.ok(note)
+          run(["set", "{}"])
+          draft = {name:"ash"}
+          runFinished(0, "")
+          assert.equal(draft.name, "ash")
+          run(["remove","oak"])
+          runFinished(0, "")
+          assert.equal(draft.name, "ash")
+          run(["set", "{}"])
+          runFinished(0, "")
+          assert.equal(draft, null)
+        """)
+
     def test_editor_save_waits_for_success_and_remembers_the_chosen_desk(self):
         self.exercise("Reptile.qml", "saveNow clearDirty saveFinished", """
           let desk = 2, dirtyList = [2,3], busy = false, tool = 'layout', saveProc = {}, editProc = {}
-          let savingDesk = 0, loadError = '', reads = 0, load = () => reads++
+          let deskWrite = null, reloadPending = false, loadError = '', reads = 0, load = () => reads++
           saveNow()
           assert.deepEqual(dirtyList, [2,3])
           desk = 3
@@ -545,7 +629,7 @@ class PanelActions(unittest.TestCase):
           assert.doesNotMatch(readProc.command[2], /basename/)
         """, "onOpenedChanged:")
         self.exercise("Reptile.qml", "load", """
-          let readProc = {}, tool = 'layout', renumberScript = 'move'
+          let readProc = {}, tool = 'layout', renumberScript = 'move', deskWrite = null, renumbering = false
           load()
           assert.deepEqual(readProc.command, ['sh', '-c', 'layout desks'])
         """)
@@ -553,7 +637,8 @@ class PanelActions(unittest.TestCase):
     def test_panel_releases_the_wait_after_a_missed_completion_message(self):
         self.exercise("Panel.qml", "checkDeskOrder", """
           let pendingOrder = ['move'], orderWait = {}
-          let reptilePanel = {renumbering: true, dirtyList: [2]}, snapDir = 'snapshots', root = {}
+          let reads = 0, reptilePanel = {renumbering: true, opened: true, dirtyList: [2], load() {reads++}}
+          let snapDir = 'snapshots', root = {}
           checkDeskOrder()
           assert.equal(orderWait.running, undefined)
           pendingOrder = []
@@ -563,6 +648,7 @@ class PanelActions(unittest.TestCase):
           handle()
           assert.equal(reptilePanel.renumbering, false)
           assert.deepEqual(reptilePanel.dirtyList, [])
+          assert.equal(reads, 1)
         """, "id: orderWait")
 
     def test_a_panel_opened_during_a_new_order_lists_the_desks_when_it_has_ended(self):
