@@ -59,19 +59,13 @@ unset BARBARIAN_SOURCE BARBARIAN_REVISION
 # A plugin file written while the screen is locked cannot be compiled then: restarting Quickshell
 # would unlock the machine. This file says a restart is owed, and the next free run does it.
 RESTART_STAMP="$HOME/.local/state/omarchy/barbarian-restart-owed"
-# ⚠️ THE WAITER OUTLASTS A NIGHT (2026-11-04). It gave up after six hours, so a commit made in the
-#    evening was still waiting when Dave unlocked in the morning: on 3 November the main machine locked at
-#    17:59 and both waiters gave up (00:01 and 04:38) before he was back. Every ten seconds for the
-#    first hour, then every thirty, for up to a week. The values are whole seconds; anything else
-#    falls back to the default, and a poll is at least a second, so a typo can neither spin the
-#    waiter nor stop it giving up.
-whole_seconds() { # <value> <default> <least>
-  local v="$1"
-  case "$v" in ''|*[!0-9]*) v="$2" ;; esac
-  [ "${#v}" -gt 10 ] && v="$2"           # past 300 years is a typo, and would overflow
-  v=$((10#$v))
-  [ "$v" -lt "$3" ] && v="$3"
-  echo "$v"
+whole_seconds() {
+  local seconds="$1" fallback="$2" minimum="$3"
+  case "$seconds" in ''|*[!0-9]*) seconds="$fallback" ;; esac
+  [ "${#seconds}" -gt 10 ] && seconds="$fallback"
+  seconds=$((10#$seconds))
+  [ "$seconds" -lt "$minimum" ] && seconds="$minimum"
+  echo "$seconds"
 }
 UNLOCK_POLL="$(whole_seconds "${BARBARIAN_UNLOCK_POLL:-}" 10 1)"
 SHELL_STOP_WAIT="$(whole_seconds "${BARBARIAN_SHELL_STOP_WAIT:-}" 180 1)"
@@ -509,10 +503,10 @@ FILES=(
 #    FIRST (omarchy-restart-shell's own kill loop, minus the launch): no watcher is alive,
 #    the writes reload nothing, and the restart afterwards is the run's one and only reload.
 plugin_write_pending=0
-for f in "${FILES[@]}"; do
-  rest="${f#*|}"; src="${rest%%|*}"; dest="${f##*|}"
-  case "$dest" in
-    "$PLUGIN_DIR"/*) cmp -s "$src" "$dest" || plugin_write_pending=1 ;;
+for entry in "${FILES[@]}"; do
+  IFS='|' read -r mode source destination <<< "$entry"
+  case "$destination" in
+    "$PLUGIN_DIR"/*) cmp -s "$source" "$destination" || plugin_write_pending=1 ;;
   esac
 done
 
@@ -563,68 +557,75 @@ if [ "$plugin_write_pending" = 1 ] && ! busy; then
   fi
 fi
 
-for f in "${FILES[@]}"; do
-  rest="${f#*|}"; src="${rest%%|*}"; dest="${f##*|}"
-  install_plugin_file "${f%%|*}" "$src" "$dest"
+for entry in "${FILES[@]}"; do
+  IFS='|' read -r mode source destination <<< "$entry"
+  install_plugin_file "$mode" "$source" "$destination"
 done
 
 # The engine is normally started by a user service or a theme-set hook on the host
 # machine; it is safe to install everywhere and started where the wiring exists.
 [ "$ENGINE_CHANGED" = 1 ] && restart_engine
 
-# The old Reptile plugin (see the header): the entry leaves both files FIRST, then the folder —
-# the order plugin-uninstall waits for. It runs synchronously, not detached: the installer is
-# already the detached thing, and this way the trash lands before the restart below, which then
-# clears the stamp plugin-uninstall leaves. One restart, in order, once.
-if [ -d "$OLD_PLUGIN_DIR" ] && ! busy; then
-  python3 - <<'PY'
-import json, os, tempfile
+BAR_SECTIONS=(left centerBegin center centerEnd right)
 
-OLD = "tinkerbell.reptile"
-LANES = ("left", "centerBegin", "center", "centerEnd", "right")
+migrate_widget() {
+  python3 - "$1" "${2:-}" "${BAR_SECTIONS[@]}" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
 
-def rewrite(path, transform):
-    if not os.path.exists(path):
+old_id, new_id, *sections = sys.argv[1:]
+
+
+def migrate(rows, hidden):
+    kept = []
+    changed = False
+    for row in rows:
+        entry = (row.get("entry") or {}) if hidden else row
+        if entry.get("id") == old_id:
+            changed = True
+            if not new_id:
+                continue
+            entry["id"] = new_id
+        kept.append(row)
+    if changed:
+        rows[:] = kept
+    return changed
+
+
+def rewrite(path, *, hidden):
+    if not path.exists():
         return
-    with open(path) as f:
-        data = json.load(f)
-    if not transform(data):
+    data = json.loads(path.read_text())
+    layout = data if hidden else data.get("bar", {}).get("layout", {})
+    changed = False
+    for section in sections:
+        if migrate(layout.get(section, []), hidden):
+            changed = True
+    if not changed:
         return
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="." + os.path.basename(path) + ".")
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
-        os.replace(tmp, path)
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(data, stream, indent=2)
+            stream.write("\n")
+        os.replace(temporary, path)
     except BaseException:
-        os.unlink(tmp)
+        os.unlink(temporary)
         raise
 
-def clean_layout(data):
-    layout = data.get("bar", {}).get("layout", {})
-    changed = False
-    for lane in LANES:
-        rows = layout.get(lane, [])
-        kept = [e for e in rows if e.get("id") != OLD]
-        if len(kept) != len(rows):
-            layout[lane] = kept
-            changed = True
-    return changed
 
-def clean_sidecar(data):
-    changed = False
-    for lane in LANES:
-        rows = data.get(lane, [])
-        kept = [r for r in rows if (r.get("entry") or {}).get("id") != OLD]
-        if len(kept) != len(rows):
-            data[lane] = kept
-            changed = True
-    return changed
-
-home = os.path.expanduser("~")
-rewrite(home + "/.config/omarchy/shell.json", clean_layout)
-rewrite(home + "/.config/omarchy/bar-hidden.json", clean_sidecar)
+config = Path.home() / ".config/omarchy"
+rewrite(config / "shell.json", hidden=False)
+rewrite(config / "bar-hidden.json", hidden=True)
 PY
+}
+
+# Invariant: plugin-uninstall waits for the old id to leave both files before trashing its folder.
+if [ -d "$OLD_PLUGIN_DIR" ] && ! busy; then
+  migrate_widget tinkerbell.reptile
   if "$HERE/plugin/bin/plugin-uninstall" tinkerbell.reptile; then
     echo "barbarian: Reptile merged in — the old plugin's folder went to the trash"
   else
@@ -636,57 +637,8 @@ PY
   fi
 fi
 
-# Q-104 (2026-10-24): the plugin id renamed with the machine — tinkerbell.arrange became
-# atlas.arrange. Unlike Reptile's removal, the bar entry RENAMES in place, so the panel
-# keeps its lane and position; only the folder under the old id goes. Same file-first
-# order plugin-uninstall waits for: the rename lands, then the trash.
 if [ -d "$OLD_ARRANGE_DIR" ] && [ "$PLUGIN_ID" = "atlas.arrange" ] && ! busy; then
-  python3 - <<'PY'
-import json, os, tempfile
-
-OLD, NEW = "tinkerbell.arrange", "atlas.arrange"
-LANES = ("left", "centerBegin", "center", "centerEnd", "right")
-
-def rewrite(path, transform):
-    if not os.path.exists(path):
-        return
-    with open(path) as f:
-        data = json.load(f)
-    if not transform(data):
-        return
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="." + os.path.basename(path) + ".")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
-
-def rename_layout(data):
-    layout = data.get("bar", {}).get("layout", {})
-    changed = False
-    for lane in LANES:
-        for e in layout.get(lane, []):
-            if e.get("id") == OLD:
-                e["id"] = NEW
-                changed = True
-    return changed
-
-def rename_sidecar(data):
-    changed = False
-    for lane in LANES:
-        for r in data.get(lane, []):
-            if (r.get("entry") or {}).get("id") == OLD:
-                r["entry"]["id"] = NEW
-                changed = True
-    return changed
-
-home = os.path.expanduser("~")
-rewrite(home + "/.config/omarchy/shell.json", rename_layout)
-rewrite(home + "/.config/omarchy/bar-hidden.json", rename_sidecar)
-PY
+  migrate_widget tinkerbell.arrange "$PLUGIN_ID"
   if "$HERE/plugin/bin/plugin-uninstall" tinkerbell.arrange; then
     echo "barbarian: the plugin became atlas.arrange — the old folder went to the trash"
   else
@@ -698,28 +650,17 @@ PY
   fi
 fi
 
-# ⚠️ A WIDGET HIDDEN UNDER AN OLD NAME FOLLOWS ITS PLUGIN'S RENAME (2026-11-03, hobnob #7371).
-# Skylark became Magpie Calendar (2026-11-03, hobnob #7371) and Magpie became Magpie Mail (2026-11-08,
-# magpie Q-017, hobnob #9376). The plugin's own installer renames its entry in shell.json,
-# but not here: this sidecar is Barbarian's alone. So an entry hidden under an old id takes the new
-# id, still hidden and in the same spot, and showing it again brings back the renamed plugin instead of
-# a widget for a plugin that no longer exists. Only the sidecar: the entry on the bar belongs to
-# the plugin's installer, and renaming it before the new plugin is in would blank it. Either
-# order of the two installs ends the same. An old entry whose new id is already hidden is a twin,
-# and goes. Only the panel reads this file (the shell never does), so a locked screen is no
-# reason to wait; a panel on screen is, since it would write the old id back when it closes —
-# so then nothing is written, and the waiter does it once the panel has closed. It takes
-# bar-arrange-apply's lock, like every other writer of the bar's two files.
+# Invariant: only the plugin's installer may rename a visible entry. An open panel could overwrite a hidden rename.
 PANEL_OPEN=0
 panel_open && PANEL_OPEN=1
 mkdir -p "$HOME/.config/omarchy"
 (
 flock 9
-PANEL_OPEN="$PANEL_OPEN" python3 - <<'PY'
+PANEL_OPEN="$PANEL_OPEN" python3 - "${BAR_SECTIONS[@]}" <<'PY'
 import json, os, sys, tempfile
 
 RENAMED = {"skylark": "magpie-calendar", "magpie": "magpie-mail"}
-LANES = ("left", "centerBegin", "center", "centerEnd", "right")
+LANES = sys.argv[1:]
 path = os.path.expanduser("~/.config/omarchy/bar-hidden.json")
 
 def follow(data):
@@ -746,8 +687,8 @@ def follow(data):
 if not os.path.exists(path):
     sys.exit(0)
 try:
-    with open(path) as f:
-        data = json.load(f)
+    with open(path) as stream:
+        data = json.load(stream)
     renamed, twins = follow(data)
 except (ValueError, AttributeError, TypeError):
     print("barbarian: bar-hidden.json is not in the shape the bar editor writes; left as it is")
@@ -756,14 +697,14 @@ if not renamed and not twins:
     sys.exit(0)
 if os.environ.get("PANEL_OPEN") == "1":
     sys.exit(3)
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="." + os.path.basename(path) + ".")
+descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix="." + os.path.basename(path) + ".")
 try:
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
+    with os.fdopen(descriptor, "w") as stream:
+        json.dump(data, stream, indent=2)
+        stream.write("\n")
+    os.replace(temporary, path)
 except BaseException:
-    os.unlink(tmp)
+    os.unlink(temporary)
     raise
 if renamed:
     print("barbarian: a widget hidden under its plugin's old name now carries the new one")
