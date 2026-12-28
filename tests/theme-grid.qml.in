@@ -64,5 +64,21 @@ Item {
       compare(view.selectedCard.flatIndex, 3)
       compare(scene.created, 4)
     }
+    function test_protect_active_broken_link() {
+      let pine = {slug: "pine", label: "Pine", kind: "broken", active: true}
+      let ash = {slug: "ash", label: "Ash", kind: "broken"}
+      view.store = {themes: [pine, ash], loaded: true}
+      tryCompare(view, "themeCount", 2)
+      compare(view.brokenCount, 1)
+      view.focusKeys()
+      keyClick(Qt.Key_End)
+      compare(view.selectedTheme.slug, "pine")
+      keyClick(Qt.Key_Delete, Qt.ShiftModifier)
+      compare(view.pendingAction, null)
+      view.store = {themes: [pine], loaded: true}
+      compare(view.brokenCount, 0)
+      view.requestRemoveBroken()
+      compare(view.pendingAction, null)
+    }
   }
 }

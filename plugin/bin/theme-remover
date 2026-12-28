@@ -68,10 +68,6 @@ has_user_copy() {
   [[ -e $USER_THEMES/$1 || -L $USER_THEMES/$1 ]]
 }
 
-is_hidden() {
-  grep -qxF -- "$1" "$HIDDEN_FILE" 2>/dev/null
-}
-
 list() {
   exec python3 -S - "$USER_THEMES" "$STOCK_THEMES" "$ACTIVE_FILE" "$HIDDEN_FILE" <<'PY'
 import json
@@ -144,8 +140,8 @@ PY
 }
 
 lock_state() {
-  mkdir -p "$STATE_DIR"
-  exec 9>"$LOCK_FILE"
+  mkdir -p "$STATE_DIR" || die "Could not create the theme settings folder."
+  exec 9>"$LOCK_FILE" || die "Could not lock the theme settings."
   flock -w 30 9 || die "Another theme change is still running."
 }
 
@@ -207,10 +203,10 @@ refuse_active() {
 remove() {
   local slug="${1:-}" path label
   require_slug "$slug"
-  refuse_active "$slug"
   path="$USER_THEMES/$slug"
   label=$(label_for "$slug")
   lock_state
+  refuse_active "$slug"
 
   if [[ -L $path ]]; then
     rm -- "$path" || die "Could not remove the link $path."
@@ -231,10 +227,33 @@ remove_broken() {
   lock_state
   for path in "$USER_THEMES"/*; do
     [[ -L $path && ! -e $path ]] || continue
-    rm -- "$path" && count=$((count + 1))
+    [[ ${path##*/} != "$(active_theme)" ]] || continue
+    rm -- "$path" || die "Could not remove the link $path."
+    count=$((count + 1))
   done
   (( count > 0 )) && refresh_picker
   printf 'Removed %d broken link%s\n' "$count" "$([[ $count == 1 ]] || echo s)"
+}
+
+update_hidden() {
+  local action="$1" slug="$2" kept="" temporary
+  local error="Could not update the hidden themes."
+  if [[ -e $HIDDEN_FILE || -L $HIDDEN_FILE ]]; then
+    [[ -f $HIDDEN_FILE && ! -L $HIDDEN_FILE ]] || die "$error"
+    kept=$(grep -vxF -- "$slug" "$HIDDEN_FILE") || [[ $? == 1 ]] || die "$error"
+  fi
+  if [[ $action == hide ]]; then
+    kept="${kept:+$kept$'\n'}$slug"
+  fi
+  if [[ -z $kept ]]; then
+    rm -f -- "$HIDDEN_FILE" || die "$error"
+    return
+  fi
+  temporary=$(mktemp "$HIDDEN_FILE.XXXXXX") || die "$error"
+  if ! printf '%s\n' "$kept" >"$temporary" || ! mv -fT -- "$temporary" "$HIDDEN_FILE"; then
+    rm -f -- "$temporary"
+    die "$error"
+  fi
 }
 
 hide() {
@@ -242,22 +261,19 @@ hide() {
   require_slug "$slug"
   [[ -d $STOCK_THEMES/$slug ]] || die "$(label_for "$slug") does not ship with Omarchy."
   has_user_copy "$slug" && die "$(label_for "$slug") has a copy of yours on top. Remove that first."
-  refuse_active "$slug"
   lock_state
-  is_hidden "$slug" || printf '%s\n' "$slug" >>"$HIDDEN_FILE"
+  refuse_active "$slug"
+  update_hidden hide "$slug"
   prune >/dev/null
   forget_rows
   printf 'Hid %s\n' "$(label_for "$slug")"
 }
 
 restore() {
-  local slug="${1:-}" kept
+  local slug="${1:-}"
   require_slug "$slug"
   lock_state
-  if [[ -f $HIDDEN_FILE ]]; then
-    kept=$(grep -vxF -- "$slug" "$HIDDEN_FILE")
-    if [[ -n $kept ]]; then printf '%s\n' "$kept" >"$HIDDEN_FILE"; else rm -f "$HIDDEN_FILE"; fi
-  fi
+  update_hidden restore "$slug"
   # Omarchy only rebuilds its preview links when its signature changes; dropping the signature
   # makes it relink every theme, and prune then takes out whatever is still hidden.
   rm -f "$PICKER_CACHE/fast-signature"

@@ -41,6 +41,52 @@ class Themes(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return {theme["slug"]: theme for theme in json.loads(result.stdout)}
 
+    def test_broken_link_cleanup_protects_the_current_theme_even_after_a_switch(self):
+        for slug in ("ash", "oak", "pine"):
+            (self.user / slug).symlink_to(self.home / "missing")
+        self.stub("rm", 'echo oak > "$HOME/.local/state/omarchy/current/theme.name"\nexec /usr/bin/rm "$@"')
+        result = self.invoke("remove-broken")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.user / "oak").is_symlink())
+        self.assertEqual(result.stdout.strip(), "Removed 2 broken links")
+        self.assertEqual(set(self.listing()), {"oak"})
+
+    def test_hiding_twice_then_restoring_leaves_the_other_theme_hidden(self):
+        (self.stock / "oak").mkdir()
+        self.hidden.write_text("ash\n")
+        for action in ("hide", "hide", "restore"):
+            result = self.invoke(action, "oak")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = ["ash", "oak"] if action == "hide" else ["ash"]
+            self.assertEqual(self.hidden.read_text().splitlines(), expected)
+
+    def test_failed_hidden_list_changes_leave_the_picker_alone(self):
+        (self.stock / "oak").mkdir()
+        self.stub("omarchy-theme-switcher", 'touch "$HOME/refreshed"')
+        signature = self.home / ".cache/omarchy/theme-selector/fast-signature"
+        signature.parent.mkdir(parents=True)
+        signature.touch()
+        self.hidden.mkdir()
+        for verb in ("hide", "restore"):
+            with self.subTest(verb=verb):
+                result = self.invoke(verb, "oak")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("hidden", result.stderr.lower())
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(signature.exists())
+                self.assertFalse((self.home / "refreshed").exists())
+
+    def test_failure_to_replace_or_delete_the_list_preserves_the_original(self):
+        self.stub("rm", "exit 1")
+        self.stub("mv", "exit 1")
+        for contents in ("oak\n", "oak\nash\n"):
+            with self.subTest(contents=contents):
+                self.hidden.write_text(contents)
+                result = self.invoke("restore", "oak")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.hidden.read_text(), contents)
+                self.assertEqual(result.stdout, "")
+
     def test_listing_resolves_previews_without_launching_commands_per_theme(self):
         for command in ("find", "sed", "grep"):
             self.stub(command, 'echo called >> "$HOME/calls"\nexec /usr/bin/' + command + ' "$@"')

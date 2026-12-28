@@ -29,13 +29,9 @@ Item {
   readonly property var sectionOffsets: offsetsFor(sections)
   readonly property int themeCount: sectionOffsets.length ? sectionOffsets[sectionOffsets.length - 1] : 0
   readonly property var selectedTheme: themeAt(selectedIndex)
-  readonly property int brokenCount: countKind(store ? store.themes : [], "broken")
-
-  function countKind(themes, kind) {
-    var n = 0
-    for (var i = 0; i < themes.length; i++) if (themes[i].kind === kind) n++
-    return n
-  }
+  readonly property int brokenCount: store ? store.themes.filter(theme => theme.kind === "broken" && !theme.active).length : 0
+  readonly property bool canRemoveBroken: selectedTheme !== null && selectedTheme.kind === "broken"
+    && !selectedTheme.active && brokenCount > 1
 
   function matchesFilter(theme, filter) {
     if (!filter) return true
@@ -251,7 +247,7 @@ Item {
   }
 
   function requestRemoveBroken() {
-    if (!store || store.busy || brokenCount === 0) return
+    if (!canRemoveBroken || store.busy) return
     openConfirm({ verb: "remove-broken" },
       "Remove all " + brokenCount + " broken links from your themes folder? What they pointed to is already gone, and nothing else is touched.",
       "Remove all", true)
@@ -504,7 +500,7 @@ Item {
         spacing: Style.space(8)
 
         Button {
-          visible: view.selectedTheme !== null && view.selectedTheme.kind === "broken" && view.brokenCount > 1
+          visible: view.canRemoveBroken
           text: "Remove all " + view.brokenCount + " broken"
           bordered: true
           foreground: Commons.Color.urgent
@@ -564,7 +560,7 @@ Item {
           : (view.store && view.store.message ? view.store.message
           : "←↑↓→ move  ·  type to filter"
             + (view.selectedAction && view.selectedAction.button ? "  ·  Delete " + view.selectedAction.button.toLowerCase() : "")
-            + (view.selectedTheme && view.selectedTheme.kind === "broken" && view.brokenCount > 1 ? "  ·  Shift+Delete all broken links" : "")
+            + (view.canRemoveBroken ? "  ·  Shift+Delete all broken links" : "")
             + "  ·  Enter or Esc close")
       }
     }
