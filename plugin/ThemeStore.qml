@@ -90,7 +90,7 @@ Item {
   property string lastPickerSignature: ""
 
   function pickerSignatureRead(text) {
-    if (text === lastPickerSignature) return
+    if (text === lastPickerSignature || (text && pruneProc.running)) return
     lastPickerSignature = text
     if (text) prune()
   }

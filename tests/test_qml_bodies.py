@@ -364,6 +364,55 @@ class PanelActions(unittest.TestCase):
           assert.deepEqual(seen, ["new"])
         """)
 
+    def test_a_picker_rebuild_while_pruning_keeps_the_next_signature_pending(self):
+        self.exercise("ThemeStore.qml", "pickerSignatureRead prune", """
+          let helper = "theme", lastPickerSignature = "", pruneProc = {running: false}
+          pickerSignatureRead("original")
+          assert.ok(pruneProc.running)
+          pickerSignatureRead("new")
+          pruneProc.running = false
+          pickerSignatureRead("new")
+          assert.ok(pruneProc.running)
+          pruneProc.running = false
+          pickerSignatureRead("new")
+          assert.ok(!pruneProc.running)
+        """)
+
+    def test_a_busy_app_list_keeps_the_remove_menu_open(self):
+        self.exercise("Reptile.qml", "remove run q", """
+          let openMenu = "studio", listProc = {running:true}, busy = false, editing = false
+          let runProc = {}, tool = "quick", submittedDraft
+          remove("studio")
+          assert.equal(openMenu, "studio")
+          assert.ok(!runProc.running)
+          listProc.running = false
+          remove("studio")
+          assert.equal(openMenu, "")
+          assert.ok(runProc.running)
+        """)
+
+    def test_board_controls_follow_the_current_desk_and_pending_feature_write(self):
+        source = (ROOT / "plugin/Reptile.qml").read_text()
+        def binding(anchor, name):
+            body = source[source.index(anchor):]
+            return re.search(rf"^\s*{name}: (.+)$", body, re.MULTILINE).group(1)
+
+        add = binding('text: root.adding ? "× cancel adding"', 'enabled')
+        placeholder = binding('anchors.centerIn: parent\n              visible: root.wins', 'visible')
+        toggle = binding('id: featureToggle', 'enabled')
+        self.exercise("Reptile.qml", "", f"""
+          const root = {{wins:[], desk:0, busy:false, featuresReady:true, featureBusy:"columns"}}
+          const controls = () => [{add}, {placeholder}, {toggle}]
+          assert.deepEqual(controls(), [false,false,false])
+          root.desk = 1
+          root.featureBusy = ""
+          assert.deepEqual(controls(), [true,true,true])
+          root.busy = true
+          root.wins.push({{}})
+          root.featuresReady = false
+          assert.deepEqual(controls(), [false,false,false])
+        """)
+
     def test_action_completion_queues_a_fresh_theme_list_and_skips_stale_results(self):
         self.exercise("ThemeStore.qml", "reload listFinished", """
           let listProc = {running: true}, helper = "themes", reloadPending = false
@@ -991,7 +1040,7 @@ class PanelActions(unittest.TestCase):
     def test_a_saved_wallpaper_change_has_undo_even_when_painting_fails(self):
         self.exercise("Panel.qml", "", """
           let jobs = [], notes = [], jobOutput = {text:"unpinned ws2"}, jobError = {text:"paint failed"}
-          let Qt = {callLater() {}}, root = {say: text => notes.push(text),
+          let Qt = {callLater() {}}, root = {opened:true, say: text => notes.push(text),
             pickScript:"pick", removeScript:"remove", restoreBgScript:"restore"}
           for (let result of [79, 1]) {
             root.currentJob = {command:["remove","image"], success: output => jobs.push(output)}
@@ -1001,6 +1050,12 @@ class PanelActions(unittest.TestCase):
           assert.deepEqual(jobs, ["unpinned ws2"])
           assert.equal(notes.length, 2)
           assert.match(notes[0], /saved/i)
+          root.opened = false
+          root.currentJob = {command:["rename"]}
+          jobError.text = "Could not rename Study"
+          status = 1
+          handle()
+          assert.equal(root.deskError, jobError.text)
         """, "id: jobError; waitForEnd: true }\n    onExited: function(status)")
 
     def test_background_removal_and_undo_use_the_confirmed_pins(self):

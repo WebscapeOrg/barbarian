@@ -1111,7 +1111,7 @@ Panel {
     }
 
     function run(args) {
-      if (busy || listProc.running) return
+      if (busy || listProc.running) return false
       busy = true
       var removingEdit = args[0] === "remove" && editing && args[1] === draft.name
       submittedDraft = args[0] === "set" || removingEdit ? draft : null
@@ -1119,6 +1119,7 @@ Panel {
       for (var i = 0; i < args.length; i++) cmd += " " + q(args[i])
       runProc.command = ["sh", "-c", cmd + " 2>&1"]
       runProc.running = true
+      return true
     }
 
     function runFinished(status, text) {
@@ -1188,7 +1189,9 @@ Panel {
       run(["set", JSON.stringify(Object.assign({}, d, {operation: editing ? "edit" : "create"}))])
     }
 
-    function remove(name) { openMenu = ""; run(["remove", name]) }
+    function remove(name) {
+      if (run(["remove", name])) openMenu = ""
+    }
 
     function setHideOnClose(name, value) {
       if (busy || listProc.running) return
@@ -1638,6 +1641,8 @@ Panel {
 
             QuickMenuAction {
               text: "remove"
+              enabled: !qa.busy && !listProc.running
+              opacity: enabled ? 1 : 0.65
               onActivated: qa.remove(modelData.name)
             }
 
@@ -2223,7 +2228,7 @@ Panel {
             // Nothing recorded: say so, in the middle of the empty board.
             Text {
               anchors.centerIn: parent
-              visible: root.wins.length === 0
+              visible: root.wins.length === 0 && root.desk !== 0
               width: parent.width - Style.space(40)
               horizontalAlignment: Text.AlignHCenter
               wrapMode: Text.WordWrap
@@ -2521,7 +2526,7 @@ Panel {
           // then every app a recording can name. A click picks and hands back to the board.
           Column {
             visible: root.picking
-            enabled: !root.busy
+            enabled: !root.busy && root.desk !== 0
             width: parent.width
             spacing: 0
 
@@ -2631,7 +2636,7 @@ Panel {
 
             Button {
               text: root.adding ? "× cancel adding" : "+ add a window"
-              enabled: !root.busy
+              enabled: !root.busy && root.desk !== 0
               bordered: true
               foreground: root.foreground
               background: bar ? bar.background : Commons.Color.background
@@ -2776,7 +2781,7 @@ Panel {
                     description: modelData.description + (modelData.requires && !root.featureEnabled(modelData.requires)
                       ? " Paused while “" + root.featureLabel(modelData.requires) + "” is off." : "")
                     checked: root.featureEnabled(modelData.key)
-                    enabled: root.featuresReady
+                    enabled: root.featuresReady && root.featureBusy === ""
                     foreground: root.featureForeground
                     accent: root.accent
                     fontFamily: root.fontFamily
