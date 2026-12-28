@@ -1555,7 +1555,7 @@ Panel {
       var message = repaintFailed ? "Background saved, but the screen could not show it."
                                   : jobError.text.trim() || "Could not complete the desk change."
       if (root.opened) root.say(message)
-      else root.deskError = message
+      if (!root.opened || root.bgPicking >= 0) root.deskError = message
     }
   }
 

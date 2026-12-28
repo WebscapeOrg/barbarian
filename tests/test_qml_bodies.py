@@ -1208,6 +1208,20 @@ class PanelActions(unittest.TestCase):
           assert.equal(root.deskError, jobError.text)
         """, "id: jobError; waitForEnd: true }\n    onExited: function(status)")
 
+    def test_a_failed_job_is_shown_while_a_background_is_being_chosen(self):
+        self.exercise("Panel.qml", "", """
+          let notes = [], bgPicking, loadError = "", deskError, status = 1, jobOutput = {}, jobError = {text: "No space"}
+          let Qt = {callLater() {}}, root = {opened: true, say: text => notes.push(text)}
+          for (bgPicking of [-1, 2]) {
+            Object.assign(root, {bgPicking, deskError: "", currentJob: {command: ["save"]}})
+            notes = []
+            handle()
+            deskError = root.deskError
+            let noteShown = bgPicking < 0 ? notes[0] : ""
+            assert.equal(%s || noteShown, "No space", "picking " + bgPicking)
+          }
+        """ % self.error_shown("Panel.qml"), "id: jobError; waitForEnd: true }\n    onExited: function(status)")
+
     def test_background_removal_and_undo_use_the_confirmed_pins(self):
         self.exercise("Panel.qml", "bgRemove applyBgRemove applyBgRestore", """
           let path = 'picture', bgThemeList = [path], bgPicking = 1, bgPickingPin = 'stable'
