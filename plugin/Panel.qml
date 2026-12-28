@@ -1476,8 +1476,8 @@ Panel {
       "echo ---COLORS---; cat \"$HOME/.local/state/omarchy/current/theme/colors.toml\" 2>/dev/null; " +
       'echo ---PINS---; "$0" --pins; ' +
       "echo ---HOOK---; ls -A \"$HOME/.config/omarchy/hooks/workspaces-renumbered\" \"$HOME/.config/omarchy/hooks/workspaces-renumbered.d\" 2>/dev/null; " +
-      "echo ---PLUGINS---; for d in \"$HOME/.config/omarchy/plugins\"/*/; do [ -f \"$d/manifest.json\" ] && basename \"$d\"; done; " +
-      'echo ---RETRY---; for d in "$HOME/.local/state/omarchy/barbarian-uninstall"/*/; do [ -d "$d" ] && basename "$d"; done; true', pickScript, applyScript]
+      'echo ---PLUGINS---; for d in "$HOME/.config/omarchy/plugins"/*; do [ -f "$d/manifest.json" ] && printf "%s\\n" "${d##*/}"; done; ' +
+      'echo ---RETRY---; for d in "$HOME/.local/state/omarchy/barbarian-uninstall"/*; do [ -d "$d" ] && printf "%s\\n" "${d##*/}"; done; true', pickScript, applyScript]
     readProc.running = true
   }
   function readAgainAfterOrder() {

@@ -1,0 +1,68 @@
+import QtQuick
+import QtTest
+import QtQuick.Controls as Controls
+
+Item {
+  id: scene
+  width: 1200
+  height: 800
+  property var style: ({space: n => n, font: {body: 14, display: 20, heading: 16, bodySmall: 12}})
+  property var paletteColors: ({accent: "blue", foreground: "white", background: "black", urgent: "red"})
+  property var util: ({alpha: color => color, editsFilter: () => false})
+  property int created: 0
+  property var sample: [
+    {slug: "oak", label: "Oak", kind: "user"},
+    {slug: "ash", label: "Ash", kind: "user"},
+    {slug: "fir", label: "Fir", kind: "stock"},
+    {slug: "lime", label: "Lime", kind: "stock"}
+  ]
+
+  component ThemeCard: Item {
+    property var theme
+    property int flatIndex
+    property bool selected
+    property int imageHeight
+    property int labelHeight
+    property string removeLabel
+    signal picked()
+    signal activated()
+    signal removeRequested()
+    height: imageHeight + labelHeight
+    Component.onCompleted: scene.created++
+  }
+  component Button: Controls.Button {
+    property bool bordered
+    property color foreground
+  }
+  component ConfirmDialog: Item {
+    property string cancelText
+    property string confirmText
+    property string message
+    property int selectedIndex
+    property bool opened
+    signal canceled()
+    signal confirmed()
+  }
+  GRID_BODY
+  TestCase {
+    name: "ThemeGrid"
+    when: windowShown
+    function test_filter_reuses_cards_and_moves_selection() {
+      view.store = {themes: scene.sample, loaded: true}
+      tryCompare(view, "themeCount", 4)
+      tryCompare(scene, "created", 4)
+      view.focusKeys()
+      keyClick(Qt.Key_I)
+      compare(view.themeCount, 2)
+      compare(view.selectedTheme.slug, "fir")
+      keyClick(Qt.Key_Right)
+      compare(view.selectedTheme.slug, "lime")
+      compare(view.selectedCard.theme.slug, "lime")
+      keyClick(Qt.Key_Escape)
+      compare(view.themeCount, 4)
+      compare(view.selectedTheme.slug, "lime")
+      compare(view.selectedCard.flatIndex, 3)
+      compare(scene.created, 4)
+    }
+  }
+}

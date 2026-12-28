@@ -200,7 +200,9 @@ Panel {
     return null
   }
 
-  function quickAppsLoad() { quickApps.load() }
+  function quickAppsLoad() {
+    if (opened && tab === 1) quickApps.load()
+  }
   function selectTab(index) {
     tab = index
     if (index === 1) quickAppsLoad()

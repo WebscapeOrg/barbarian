@@ -23,7 +23,9 @@ Item {
   readonly property int columns: Math.max(1, Math.min(6, Math.floor((width * 0.82 + gap) / (cardWidth + gap))))
   readonly property int gridWidth: columns * cardWidth + (columns - 1) * gap
 
-  readonly property var sections: buildSections(store ? store.themes : [], filterText)
+  readonly property var catalog: buildSections(store ? store.themes : [])
+  readonly property var sections: filterSections(catalog, filterText)
+  readonly property var positions: positionsFor(sections)
   readonly property var sectionOffsets: offsetsFor(sections)
   readonly property int themeCount: sectionOffsets.length ? sectionOffsets[sectionOffsets.length - 1] : 0
   readonly property var selectedTheme: themeAt(selectedIndex)
@@ -43,7 +45,7 @@ Item {
 
   function byLabel(a, b) { return a.label.localeCompare(b.label) }
 
-  function buildSections(themes, filter) {
+  function buildSections(themes) {
     var groups = {
       installed: { key: "installed", title: "Installed", tone: "accent", themes: [] },
       stock: { key: "stock", title: "Omarchy defaults", tone: "foreground", themes: [] },
@@ -52,7 +54,6 @@ Item {
     }
     for (var i = 0; i < themes.length; i++) {
       var t = themes[i]
-      if (!matchesFilter(t, filter)) continue
       if (t.kind === "broken") groups.broken.themes.push(t)
       else if (t.kind === "stock") (t.hidden ? groups.hidden : groups.stock).themes.push(t)
       else groups.installed.themes.push(t)
@@ -65,6 +66,24 @@ Item {
       if (g.themes.length > 0) out.push(g)
     }
     return out
+  }
+
+  function filterSections(groups, filter) {
+    if (!filter) return groups
+    var results = []
+    for (var group of groups) {
+      var themes = group.themes.filter(theme => matchesFilter(theme, filter))
+      if (themes.length) results.push({ key: group.key, themes: themes })
+    }
+    return results
+  }
+
+  function positionsFor(groups) {
+    var positions = Object.create(null)
+    var index = 0
+    for (var group of groups)
+      for (var theme of group.themes) positions[theme.slug] = index++
+    return positions
   }
 
   function offsetsFor(list) {
@@ -86,11 +105,7 @@ Item {
   }
 
   function indexOfSlug(slug) {
-    for (var s = 0; s < sections.length; s++) {
-      var list = sections[s].themes
-      for (var i = 0; i < list.length; i++) if (list[i].slug === slug) return sectionOffsets[s] + i
-    }
-    return -1
+    return positions[slug] ?? -1
   }
 
   // Reads sectionOffsets rather than themeCount: this runs from onSectionOffsetsChanged, before
@@ -393,13 +408,13 @@ Item {
         spacing: view.gap * 2
 
         Repeater {
-          model: view.sections
+          model: view.catalog
 
           delegate: Column {
             id: sectionBlock
             required property var modelData
-            required property int index
-            readonly property int sectionIndex: index
+            readonly property var matches: view.sections.find(group => group.key === modelData.key)
+            visible: !!matches
             width: sectionColumn.width
             spacing: Style.space(6)
 
@@ -419,7 +434,7 @@ Item {
               Text {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                text: sectionBlock.modelData.themes.length
+                text: sectionBlock.matches ? sectionBlock.matches.themes.length : 0
                 color: Util.alpha(Commons.Color.foreground, 0.6)
                 font.pixelSize: Style.font.body
               }
@@ -436,12 +451,12 @@ Item {
                 delegate: ThemeCard {
                   id: card
                   required property var modelData
-                  required property int index
                   theme: modelData
                   width: view.cardWidth
                   imageHeight: view.imageHeight
                   labelHeight: view.labelHeight
-                  flatIndex: view.sectionOffsets[sectionBlock.sectionIndex] + index
+                  flatIndex: view.indexOfSlug(modelData.slug)
+                  visible: flatIndex >= 0
                   selected: flatIndex === view.selectedIndex
                   onSelectedChanged: if (selected) view.selectedCard = card
                   Component.onCompleted: if (selected) view.selectedCard = card

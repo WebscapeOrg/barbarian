@@ -247,6 +247,22 @@ class PanelActions(unittest.TestCase):
         result = subprocess.run([NODE], input=script + "\n" + scenario, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_layout_panel_only_scans_launchers_for_the_visible_quick_apps_tab(self):
+        self.exercise("Reptile.qml", "quickAppsLoad selectTab", """
+          let opened = false, tab = 1, scans = 0
+          let quickApps = {load: () => scans++}
+          quickAppsLoad()
+          assert.equal(scans, 0)
+          opened = true
+          tab = 0
+          quickAppsLoad()
+          assert.equal(scans, 0)
+          selectTab(1)
+          assert.equal(scans, 1)
+          quickAppsLoad()
+          assert.equal(scans, 2)
+        """)
+
     def test_editor_save_waits_for_success_and_remembers_the_chosen_desk(self):
         self.exercise("Reptile.qml", "saveNow clearDirty saveFinished", """
           let desk = 2, dirtyList = [2,3], busy = false, tool = 'layout', saveProc = {}, editProc = {}
@@ -312,6 +328,20 @@ class PanelActions(unittest.TestCase):
           }
         """, "onOpenedChanged:")
 
+
+    def test_theme_grid_keys(self):
+        source = (ROOT / "plugin/ThemeGrid.qml").read_text()
+        grid = source[source.index("Item {"):].replace("id: view", "id: view; anchors.fill: parent", 1)
+        grid = grid.replace("Style.", "scene.style.").replace("Commons.Color.", "scene.paletteColors.")
+        grid = grid.replace("Util.", "scene.util.")
+        with tempfile.TemporaryDirectory() as directory:
+            template = (ROOT / "tests/theme-grid.qml.in").read_text()
+            (Path(directory) / "tst_grid.qml").write_text(template.replace("GRID_BODY", grid))
+            result = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", directory, "-o", "-,txt"],
+                                    env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "basic"},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS   : qmltestrunner::ThemeGrid::test_filter", result.stdout)
 
     def test_board_pointer_actions(self):
         source = (ROOT / "plugin/Reptile.qml").read_text()
@@ -394,6 +424,7 @@ class PanelActions(unittest.TestCase):
           handle()
           assert.ok(!readProc.command.includes('move'))
           assert.match(readProc.command[2], /hyprctl workspaces/)
+          assert.doesNotMatch(readProc.command[2], /basename/)
         """, "onOpenedChanged:")
         self.exercise("Reptile.qml", "load", """
           let readProc = {}, tool = 'layout', renumberScript = 'move'
