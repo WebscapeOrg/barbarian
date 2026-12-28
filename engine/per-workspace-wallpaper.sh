@@ -40,6 +40,19 @@ theme_backgrounds() {
     \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) 2>/dev/null | sort
 }
 
+find_picture() { # <file name> <folder>...: under that name in any of the folders, or else under another extension
+  local name="$1" folder extension
+  shift
+  for folder in "$@"; do
+    if [ -f "$folder/$name" ]; then printf '%s' "$folder/$name"; return; fi
+  done
+  for folder in "$@"; do
+    for extension in webp jpg jpeg png; do
+      if [ -f "$folder/${name%.*}.$extension" ]; then printf '%s' "$folder/${name%.*}.$extension"; return; fi
+    done
+  done
+}
+
 # ⚠️ OMARCHY 4.5 BROKE OLD PINS, AND THIS REPAIRS THEM (14 Nov 2026). Two changes upstream did it:
 # nearly every bundled image was renamed (most to .webp, some themes lost theirs outright), and
 # current/theme stopped being a symlink to the shipped theme and became a generated directory. A
@@ -55,7 +68,7 @@ theme_backgrounds() {
 # hidden-images entry across a rename, or the hidden image would come back from the dead the
 # first time the theme listed its new name.
 repair_pin() { # <pin file> <theme name>
-  local pin="$1" theme="$2" target stem found base ext
+  local pin="$1" theme="$2" added target name stem found="" base
   local -a bases=("$HOME/.config/omarchy/themes/$theme/backgrounds" "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds")
   target="$(readlink "$pin")"
   if [ -e "$pin" ]; then
@@ -66,16 +79,13 @@ repair_pin() { # <pin file> <theme name>
     "$HOME"/.config/omarchy/*|"$HOME"/.local/*/omarchy/*|"${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}"/*) ;;
     *) return 0 ;;
   esac
+  name="${target##*/}"; stem="${name%.*}"
   if [ ! -e "$pin" ]; then
-    bases=("$HOME/.config/omarchy/backgrounds/$theme" "${bases[@]}")
+    added="$HOME/.config/omarchy/backgrounds/$theme"
+    bases=("$added" "${bases[@]}")
+    [ "${target%/*}" != "$added" ] || found="$(find_picture "$name" "$added")"
   fi
-  stem="${target##*/}"; stem="${stem%.*}"
-  found=""
-  for base in "${bases[@]}"; do
-    for ext in "${target##*.}" webp jpg jpeg png; do
-      if [ -f "$base/$stem.$ext" ]; then found="$base/$stem.$ext"; break 2; fi
-    done
-  done
+  [ -n "$found" ] || found="$(find_picture "$name" "${bases[@]}")"
   # 4.5 also RENUMBERED some themes ("0-winding-road" became "1-winding-road" when Liftoff
   # took the lead), and an exact stem cannot see that. Fall back to the name with its leading
   # number stripped — the same move Omarchy's own migration makes for its selection — so a pin
@@ -100,7 +110,7 @@ repair_pin() { # <pin file> <theme name>
 }
 
 repair_hidden_images() {
-  local theme="$1" file="$2" name stem base extension original temporary replaced=""
+  local theme="$1" file="$2" name picture original temporary replaced=""
   local customized="$HOME/.config/omarchy/themes/$theme/backgrounds"
   local shipped="${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds"
   [ -f "$file" ] || return 0
@@ -113,15 +123,8 @@ repair_hidden_images() {
       replaced+="$name"$'\n'
       continue
     fi
-    stem="${name%.*}"
-    for base in "$customized" "$shipped"; do
-      for extension in webp jpg jpeg png; do
-        if [ -f "$base/$stem.$extension" ]; then
-          name="$stem.$extension"
-          break 2
-        fi
-      done
-    done
+    picture="$(find_picture "$name" "$customized" "$shipped")"
+    [ -z "$picture" ] || name="${picture##*/}"
     replaced+="$name"$'\n'
   done <<< "$original"
   [ "$replaced" != "$original"$'\n' ] || return 0

@@ -551,6 +551,29 @@ esac""")
         self.assertEqual(self.pinned(), {"ws2.jpg": str(stable), "ws4.jpg": str(stable),
                                          "ws5.png": str(personal)})
 
+    def test_pictures_that_differ_only_in_their_extension_stay_apart(self):
+        customized = self.home / ".config/omarchy/themes/cat/backgrounds"
+        customized.mkdir(parents=True)
+        draw(self.theme_bg / "4-d.jpg")
+        draw(self.theme_bg / "4-d.webp")
+        for own, others in ((".jpg", ".webp"), (".webp", ".jpg")):
+            with self.subTest(customized=own):
+                for folder in (customized, self.shipped):
+                    for picture in folder.glob("4-d.*"):
+                        picture.unlink()
+                draw(customized / f"4-d{own}")
+                draw(self.shipped / f"4-d{others}")
+                self.run_script(PICK, 2, self.theme_bg / f"4-d{own}")
+                self.run_script(PICK, 3, self.theme_bg / f"4-d{others}")
+                self.assertEqual(self.pinned(), {f"ws2{own}": str(customized / f"4-d{own}"),
+                                                 f"ws3{others}": str(self.shipped / f"4-d{others}")})
+                self.assertCountEqual(self.run_script(PICK, "--pins").stdout.splitlines(),
+                                      [f"{self.pins}/ws2{own}|{self.theme_bg}/4-d{own}",
+                                       f"{self.pins}/ws3{others}|{self.theme_bg}/4-d{others}"])
+                self.run_script(REMOVE, self.theme_bg / f"4-d{others}")
+                self.assertEqual(list(self.pinned()), [f"ws2{own}"])
+                self.run_script(PICK, 2, "default")
+
     def test_hiding_a_generated_copy_also_unpins_an_existing_stable_copy(self):
         self.pin(1, self.themes / "cat/backgrounds/1-a.jpg")
         self.run_script(REMOVE, self.theme_bg / "1-a.jpg")
@@ -706,6 +729,35 @@ class Omarchy45Repair(WallpaperFiles):
         (self.pins / "ws3.jpg").symlink_to(self.theme_bg / "3-c.jpg")
         self.run_engine(3)
         self.assertEqual(os.readlink(self.pins / "ws3.png"), str(self.own_bg / "3-c.png"))
+
+    def test_a_pin_keeps_its_picture_while_a_folder_has_that_name(self):
+        customized = self.home / ".config/omarchy/themes/cat/backgrounds"
+        customized.mkdir(parents=True)
+        folders = {"own": self.own_bg, "customized": customized, "shipped": self.shipped}
+        generated = self.theme_bg / "1-a.jpg"
+        for still_generated, there, renamed in ((True, "customized", "shipped"), (True, "shipped", "customized"),
+                                                (False, "customized", "shipped"), (False, "shipped", "customized"),
+                                                (False, "shipped", "own")):
+            with self.subTest(still_generated=still_generated, there=there, renamed=renamed):
+                for picture in (*(folder / name for folder in folders.values() for name in ("1-a.jpg", "1-a.webp")),
+                                generated, *self.pins.glob("ws*")):
+                    picture.unlink(missing_ok=True)
+                draw(folders[there] / "1-a.jpg")
+                draw(folders[renamed] / "1-a.webp")
+                if still_generated:
+                    draw(generated)
+                (self.pins / "ws1.jpg").symlink_to(generated)
+                self.run_engine(1)
+                self.assertEqual({pin.name: os.readlink(pin) for pin in self.pins.glob("ws*")},
+                                 {"ws1.jpg": str(folders[there] / "1-a.jpg")})
+
+    def test_a_pin_to_an_added_picture_follows_its_new_extension_before_the_theme_s_own_picture(self):
+        draw(self.own_bg / "1-a.webp")
+        draw(self.shipped / "1-a.jpg")
+        (self.pins / "ws1.jpg").symlink_to(self.own_bg / "1-a.jpg")
+        self.run_engine(1)
+        self.assertEqual({pin.name: os.readlink(pin) for pin in self.pins.glob("ws*")},
+                         {"ws1.webp": str(self.own_bg / "1-a.webp")})
 
     def test_a_pin_follows_its_image_across_a_renumbering(self):
         """Omarchy 4.5 renumbered some themes' images (0-winding-road became 1-winding-road);

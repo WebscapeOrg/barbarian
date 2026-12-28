@@ -23,16 +23,23 @@ CURRENT="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme"
 GENERATED="$(readlink -f "$CURRENT")/backgrounds"
 
 identity() {
-  local picture="$1" stem base ext
+  local picture="$1" name stem base ext
+  local customized="$HOME/.config/omarchy/themes/$THEME/backgrounds"
+  local shipped="${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$THEME/backgrounds"
   if [[ ! "${picture%/*}" -ef "$GENERATED" ]]; then
     printf -v "$2" '%s' "$picture"
     return
   fi
-  stem="${picture##*/}"
-  stem="${stem%.*}"
-  for base in "$HOME/.config/omarchy/themes/$THEME/backgrounds" \
-              "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$THEME/backgrounds"; do
-    for ext in "${picture##*.}" webp jpg jpeg png; do
+  name="${picture##*/}"
+  for base in "$customized" "$shipped"; do
+    if [ -f "$base/$name" ]; then
+      printf -v "$2" '%s' "$base/$name"
+      return
+    fi
+  done
+  stem="${name%.*}"
+  for base in "$customized" "$shipped"; do
+    for ext in webp jpg jpeg png; do
       if [ -f "$base/$stem.$ext" ]; then
         printf -v "$2" '%s' "$base/$stem.$ext"
         return
