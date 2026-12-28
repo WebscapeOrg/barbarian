@@ -244,6 +244,7 @@ apply() {
   # arithmetic expression as `2,Webscape` — bash reads the comma as the sequence operator, evaluates
   # `Webscape` as a variable name, and dies on `set -u`. Strip at the first comma.
   ws="${ws%%,*}"
+  [ -f "$PAINTED" ] || force=force
   # Invariant: from here until the desk is painted no record names another desk, whose pin a choice would replace.
   rm -f -- "$PAINTED"
   case "$ws" in ''|*[!0-9]*) return 0 ;; esac
@@ -268,9 +269,9 @@ apply() {
   shown="$(readlink -f "$want" 2>/dev/null)"
   [ -n "$shown" ] || shown="$want"
   if [ -z "$force" ] && same_picture "$shown" "$(readlink -f "$STATE/background" 2>/dev/null)"; then
-    [ "$(readlink "$STATE/background" 2>/dev/null)" = "$want" ] || ln -nsf "$want" "$STATE/background" 2>/dev/null
+    [ "$(readlink "$STATE/background" 2>/dev/null)" = "$want" ] || ln -nsf "$want" "$STATE/background" || return 1
     remember_painted "$ws" "$want"
-    return 0
+    return
   fi
 
   # ⚠️ TELL THE SHELL, AND MOVE THE LINK. Omarchy 4.5's shell reads the link only when it starts, after
@@ -278,17 +279,27 @@ apply() {
   # is what a shell restart, the lock screen and `omarchy-theme-bg-set` read back. One instant call per
   # change: each one reloads the image, so the second "repair" call this script made for the 100ms poll
   # of earlier shells (gone in 4.5) only showed the same picture loading twice.
-  omarchy-shell -q background "$METHOD" "$shown" >/dev/null 2>&1 9>&-
-  ln -nsf "$want" "$STATE/background" 2>/dev/null || return 0
+  if ! omarchy-shell -q background "$METHOD" "$shown" >/dev/null 9>&-; then
+    printf 'Could not set the background for desk %s.\n' "$ws" >&2
+    return 1
+  fi
+  ln -nsf "$want" "$STATE/background" || return 1
   remember_painted "$ws" "$want"
 }
 
 # Invariant: Omarchy holds this lock from writing a theme's name until it has moved the link, so a command run in turn sees
 # both or neither. A command that could not wait any longer leaves no record behind.
 in_turn() { # <command> …
+  local status
   {
     if flock -w 10 9; then "$@"
-    else rm -f -- "$PAINTED"; "$@"; rm -f -- "$PAINTED"; fi
+    else
+      rm -f -- "$PAINTED"
+      "$@"
+      status=$?
+      rm -f -- "$PAINTED"
+      return "$status"
+    fi
   } 9>>"$THEME_LOCK"
 }
 
@@ -380,7 +391,7 @@ paint_active_desk() { # [desk]: only while that desk is on screen
 if [ "${1:-}" = "apply" ]; then
   repair_pins
   in_turn paint_active_desk "${2:-}"
-  exit 0
+  exit $?
 fi
 
 # The pin repair runs before the first paint so a desk is never left showing a stale or wrong

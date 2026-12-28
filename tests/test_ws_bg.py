@@ -111,6 +111,26 @@ class Backgrounds(unittest.TestCase):
         return [line.split()[-1] for line in self.calls.read_text().splitlines()
                 if line.startswith("omarchy-shell") and " background " in line]
 
+    def test_failed_paint_preserves_the_link_and_reports_the_error(self):
+        background = self.state / "background"
+        previous = self.theme_bg / "1-a.jpg"
+        background.symlink_to(previous)
+        self.stub("omarchy-shell", "exit 7")
+        result = subprocess.run([self.wsbg / ENGINE.name, "apply", "9"],
+                                capture_output=True, text=True, env=self.env())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("background", result.stderr)
+        self.assertEqual(background.readlink(), previous)
+        self.assertFalse((self.state.parent / "desk-background").exists())
+
+    def test_failed_paint_is_retried_even_if_the_link_already_resolves_to_the_image(self):
+        self.pin(1, self.theme_bg / "2-b.jpg")
+        self.pin(2, self.theme_bg / "2-b.jpg")
+        (self.state / "background").symlink_to(self.pins / "ws1.jpg")
+        self.stub("omarchy-shell", 'if ! [ -f "$HOME/tried" ]; then touch "$HOME/tried"; exit 1; fi')
+        painted = self.watch(1, 2, 1)
+        self.assertEqual(painted, [str((self.pins / "ws1.jpg").resolve())] * 2)
+
     def test_desks_pinned_to_one_picture_switch_without_repainting(self):
         self.pin(1, self.theme_bg / "2-b.jpg")
         self.pin(2, self.theme_bg / "2-b.jpg")
