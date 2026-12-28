@@ -854,7 +854,7 @@ def arranging():
 
 
 @arranging()
-def take_snapshot(ws):
+def take_snapshot(ws, *, report=True):
     if ws is None:
         ws = active_ws()
     desk = on_ws(ws)
@@ -882,6 +882,8 @@ def take_snapshot(ws):
     floats = [float_record(window, details[window["address"]], geometry) for window in floaters]
     record = record_from_steps(ws, name, steps, floats, prepared=details)
     write_record(record)
+    if not report:
+        return 0
     unknown = [w["class"] for w in record["windows"] + floats
                if not w["launch"] and not w.get("offer") and not w.get("fresh")]
     count = len(record["windows"]) + len(floats)
@@ -2332,6 +2334,15 @@ def main():
         return 1
 
 
+def report_saved_layout():
+    try:
+        print(json.dumps(desks_json()))
+    except (OSError, ValueError, KeyError, TypeError):
+        print(json.dumps({"saved": True}))
+        raise
+    return 0
+
+
 def command():
     global ANNOUNCE
     if len(sys.argv) >= 2 and sys.argv[1] == "features":
@@ -2368,12 +2379,7 @@ def command():
         return 0
     if sys.argv[1] == "edit":
         edit(int(sys.argv[2]), sys.argv[3], sys.argv[4:])
-        try:
-            print(json.dumps(desks_json()))
-        except (OSError, ValueError, KeyError, TypeError):
-            print(json.dumps({"saved": True}))
-            raise
-        return 0
+        return report_saved_layout()
     if sys.argv[1] == "columns":
         want = int(sys.argv[2]) if len(sys.argv) > 2 else None
         return columns(active_ws(), want)
@@ -2381,6 +2387,9 @@ def command():
     if sys.argv[1] == "restore":
         return restore(ws, automatic=automatic, on_visit=on_visit)
     if sys.argv[1] == "snapshot":
+        if sys.argv[3:] == ["--panel"]:
+            take_snapshot(ws, report=False)
+            return report_saved_layout()
         return take_snapshot(ws)
     return show(ws if ws is not None else active_ws())
 

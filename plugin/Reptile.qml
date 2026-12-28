@@ -291,18 +291,25 @@ Panel {
   }
 
   function editFinished(status, text, error) {
-    var changed = deskWrite.desk
+    var change = deskWrite
     deskWrite = null
-    if (status === 0) {
-      markDirty(changed)
-      if (!reloadPending) takeModel(text)
-    } else {
-      var saved = false
+    var snapshot = change.kind === "snapshot"
+    var saved = status === 0
+    if (!saved) {
       try { saved = JSON.parse(text).saved === true } catch (e) {}
-      if (saved) {
-        markDirty(changed)
-        invalidateDesks("Layout saved. " + (error.trim() || "Could not reload the recordings."))
-      } else loadError = error.trim() || "Could not update the layout."
+    }
+    if (saved) {
+      if (snapshot) clearDirty(change.desk)
+      else markDirty(change.desk)
+    }
+    if (!saved) {
+      loadError = error.trim() || (snapshot ? "Could not save this desk." : "Could not update the layout.")
+    } else if (status !== 0) {
+      invalidateDesks("Layout saved. " + (error.trim() || "Could not reload the recordings."))
+    } else if (snapshot && !text.trim().startsWith("{")) {
+      reloadPending = true
+    } else if (!reloadPending) {
+      takeModel(text)
     }
     if (reloadPending) load()
   }
@@ -362,26 +369,8 @@ Panel {
   function saveNow() {
     if (desk === 0 || busy) return
     deskWrite = {kind: "snapshot", desk: desk}
-    saveProc.command = ["sh", "-c", tool + " snapshot --quiet " + desk]
-    saveProc.running = true
-  }
-
-  function saveFinished(status, error) {
-    var saved = deskWrite.desk
-    deskWrite = null
-    if (status !== 0) {
-      loadError = error.trim() || "Could not save this desk."
-      if (reloadPending) load()
-      return
-    }
-    clearDirty(saved)
-    load()
-  }
-
-  Process {
-    id: saveProc
-    stderr: StdioCollector { id: saveError; waitForEnd: true }
-    onExited: function(status) { root.saveFinished(status, saveError.text) }
+    editProc.command = ["sh", "-c", tool + " snapshot --quiet " + desk + " --panel"]
+    editProc.running = true
   }
 
   onOpenedChanged: {

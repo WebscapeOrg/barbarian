@@ -1090,6 +1090,20 @@ class RecordingSafety(unittest.TestCase):
         self.original = '{"workspace":1,"windows":[{"class":"editor","at":[0,0],"size":[200,100]}]}'
         self.path.write_text(self.original)
 
+    def test_panel_snapshot_returns_the_updated_board_or_a_confirmed_save(self):
+        model = {"desks": [{"ws": 1, "recorded": True, "windows": []}], "screen": [1600, 1000]}
+        with mock.patch.object(engine, "on_ws", return_value=[]), \
+             mock.patch.object(engine, "ws_name", return_value="Studio"), \
+             mock.patch.object(engine, "desks_json", side_effect=[model, ValueError("unavailable")]):
+            for status, response in [(0, model), (1, {"saved": True})]:
+                with self.subTest(status=status), \
+                     mock.patch.object(engine.sys, "argv", ["ws-layout", "snapshot", "--quiet", "1", "--panel"]), \
+                     contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                    self.path.write_text(self.original)
+                    self.assertEqual(engine.main(), status)
+                    self.assertEqual(engine.read_record(self.path)["windows"], [])
+                    self.assertEqual(json.loads(out.getvalue()), response)
+
     def test_edit_reports_a_committed_change_if_refreshing_the_other_desks_fails(self):
         with mock.patch.object(engine.sys, "argv", ["ws-layout", "edit", "1", "remove", "0"]), \
              mock.patch.object(engine, "desks_json", side_effect=ValueError("Cannot read desk 2")), \

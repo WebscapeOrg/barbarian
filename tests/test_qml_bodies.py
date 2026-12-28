@@ -413,21 +413,36 @@ class PanelActions(unittest.TestCase):
         """)
 
     def test_editor_save_waits_for_success_and_remembers_the_chosen_desk(self):
-        self.exercise("Reptile.qml", "saveNow clearDirty saveFinished", """
-          let desk = 2, dirtyList = [2,3], busy = false, tool = 'layout', saveProc = {}, editProc = {}
+        self.exercise("Reptile.qml", "saveNow clearDirty editFinished invalidateDesks cancelAdding", """
+          let desk = 2, dirtyList = [2,3], busy = false, tool = 'layout', editProc = {}
           let deskWrite = null, reloadPending = false, loadError = '', reads = 0, load = () => reads++
+          let model, takeModel = text => model = text
           saveNow()
           assert.deepEqual(dirtyList, [2,3])
+          assert.match(editProc.command[2], /snapshot --quiet 2 --panel/)
           desk = 3
-          saveFinished(1, 'No space')
+          editFinished(1, '', 'No space')
           assert.match(loadError, /No space/)
           assert.deepEqual(dirtyList, [2,3])
           assert.equal(reads, 0)
           saveNow()
           desk = 2
-          saveFinished(0, '')
+          editFinished(0, '{"desks":[]}', '')
           assert.deepEqual(dirtyList, [2])
+          assert.equal(model, '{"desks":[]}')
+          assert.equal(reads, 0)
+          saveNow()
+          reloadPending = true
+          editFinished(0, '{"desks":[]}', '')
           assert.equal(reads, 1)
+          assert.deepEqual(dirtyList, [])
+          reloadPending = false
+          dirtyList = [2]
+          saveNow()
+          editFinished(1, '{"saved":true}', 'Could not refresh')
+          assert.deepEqual(dirtyList, [])
+          assert.equal(desk, 0)
+          assert.match(loadError, /saved/i)
         """)
 
     def test_bar_save_records_undo_only_after_success(self):
