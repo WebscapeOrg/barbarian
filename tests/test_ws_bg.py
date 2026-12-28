@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REMOVE = ROOT / "plugin/bin/ws-bg-remove"
 RESTORE = ROOT / "plugin/bin/ws-bg-restore"
 PICK = ROOT / "plugin/bin/ws-bg-pick"
+ADD = ROOT / "plugin/bin/ws-bg-add"
 ENGINE = ROOT / "engine/per-workspace-wallpaper.sh"
 
 STUB = """#!/usr/bin/env bash
@@ -374,6 +375,24 @@ hook() { "$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh
         found = subprocess.run(["bash", "-c", "command -v omarchy-shell hyprctl"],
                                capture_output=True, text=True, env=self.env()).stdout.split()
         self.assertEqual(found, [str(self.bin / "omarchy-shell"), str(self.bin / "hyprctl")])
+
+    def test_import_reuses_the_copy_and_cancel_keeps_the_pin(self):
+        source = self.home / "Pictures/Quiet hill.jpg"
+        source.parent.mkdir()
+        source.write_bytes(b"new")
+        previous = self.own_bg / source.name
+        previous.write_bytes(b"older")
+        self.stub("omarchy-menu-images", 'echo "$HOME/Pictures/Quiet hill.jpg"')
+        self.run_script(ADD, 2)
+        self.run_script(ADD, 2)
+        copied = self.own_bg / "Quiet hill-2.jpg"
+        self.assertEqual(set(self.own_bg.iterdir()), {copied, previous})
+        self.assertEqual(previous.read_bytes(), b"older")
+        source.write_bytes(b"changed")
+        self.stub("omarchy-menu-images", "exit 0")
+        self.run_script(ADD, 2)
+        self.assertEqual(self.pinned(), {"ws2.jpg": str(copied)})
+        self.assertEqual(copied.read_bytes(), b"new")
 
     def test_regular_pin_survives_invalid_pick_auto_and_undo(self):
         pin = self.pins / "ws2.png"

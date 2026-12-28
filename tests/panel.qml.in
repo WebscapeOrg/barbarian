@@ -1,0 +1,31 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "barbarian" as Barbarian
+
+ShellRoot {
+  PanelWindow {
+    anchors { top: true; right: true }
+    implicitWidth: 40
+    implicitHeight: 30
+    Barbarian.Panel {
+      id: panel
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+    }
+  }
+
+  IpcHandler {
+    target: "fixture"
+    function state(): string {
+      const left = panel.modelFor("L")
+      const editor = panel.children.find(child => child instanceof Barbarian.Reptile)
+      return JSON.stringify({
+        opened: panel.opened, ready: panel.rowsReady, error: panel.loadError,
+        hidden: left.count && left.get(0).hid, dirty: panel.dirty, lane: panel.curLane,
+        layouts: editor.opened, tab: editor.tab, desk: editor.deskName,
+        tiles: editor.wins.length, features: editor.featuresReady
+      })
+    }
+  }
+}
