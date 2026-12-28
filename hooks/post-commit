@@ -1,19 +1,5 @@
 #!/usr/bin/env bash
-# post-commit — a commit is the finished signal, so a commit that touched the plugin, the engine,
-# a hook or the installer installs itself (Dave, 2026-09-21: "Please auto update always upon
-# unlock"). install.sh writes nothing the shell loads while the screen is locked or Barbarian's
-# panel is open (the layout engines and its own hidden-widget list may change under a lock, since
-# nothing reloads them), and arms a waiter that finishes the job the moment that clears, so this
-# is safe at any hour.
-#
-# On the machine that owns the mirror ships the same commit also goes to them through the machine
-# repo's ship-sync service, which rsyncs this repo alongside the private machine repo and
-# re-runs setup-portable on each ship. ⚠️ THE MACHINE NAMES LIVE IN hooks/ships.local — a local,
-# uncommitted file — because they are private and stay out of this public repository: the 10 Nov
-# 2026 name scrub had to de-prose them here, and a scrub must never be able to break running
-# code again. ships.local defines SHIP_HOST (the owning machine's hostname), MACHINE_GIT (the
-# machine repo's .git) and SHIPS (the ship hostnames). Without the file, or anywhere else, this
-# half is a no-op.
+# Invariant: the running shell must receive a single committed revision, even if the checkout changes during a wait.
 install_commit() (
   set -e
   repository="$1"
@@ -44,6 +30,7 @@ install_commit "$HERE" "$revision"
 status=$?
 [ "$status" = 0 ] || exit "$status"
 
+# Invariant: host names and the machine repository path belong only in the optional untracked file.
 [ -r "$HERE/hooks/ships.local" ] && . "$HERE/hooks/ships.local"
 [ -n "${SHIP_HOST:-}" ] && [ "$(hostname)" = "$SHIP_HOST" ] || exit 0
 [ -n "${MACHINE_GIT:-}" ] && [ -d "$MACHINE_GIT" ] || exit 0
