@@ -1477,7 +1477,7 @@ Panel {
     readProc.command = ["sh", "-c",
       '"$1" --recover || exit 1; ' +
       "cat \"$HOME/.config/omarchy/shell.json\"; echo ---BARHIDDEN---; cat \"$HOME/.config/omarchy/bar-hidden.json\" 2>/dev/null || echo '{}'; " +
-      'echo ---WS---; hyprctl workspaces -j | "$2" --panel; echo ---ACTIVE---; hyprctl activeworkspace -j 2>/dev/null; ' +
+      'echo ---WS---; "$2" --panel; echo ---ACTIVE---; hyprctl activeworkspace -j 2>/dev/null; ' +
       "echo ---SNAPS---; ls \"$HOME/.config/omarchy/workspace-layout/snapshots\" 2>/dev/null; " +
       "echo ---CANRENAME---; command -v \"$HOME/.local/bin/workspace-edit\" 2>/dev/null || true; " +
       "echo ---BGS---; tn=\"$(cat \"$HOME/.local/state/omarchy/current/theme.name\" 2>/dev/null)\"; d=\"$(readlink -f \"$HOME/.local/state/omarchy/current/theme\")/backgrounds\"; h=\"$HOME/.config/omarchy/workspace-backgrounds/$tn/hidden-images\"; { find -L \"$HOME/.config/omarchy/backgrounds/$tn\" -maxdepth 1 -type f; find -L \"$d\" -maxdepth 1 -type f | awk -F/ -v h=\"$h\" 'BEGIN { while ((getline name < h) > 0) hidden[name] } !($NF in hidden)'; } 2>/dev/null | sort; " +

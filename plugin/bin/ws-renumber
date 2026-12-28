@@ -5,7 +5,7 @@
     ws-renumber --order 1,3,2,4,6,7,8 --delete 5:4
     ws-renumber --order 1,9,2,3 --add 9:Hazel --slots 1,2,3,9
 
---panel reads the workspace list on stdin and returns the available desks and numbers as JSON.
+--panel returns the available desks and numbers as JSON.
 --order lists current numbers in the requested order. --delete takes the removed desk and the
 surviving desk that receives its windows. --add takes an unused placeholder and an optional name.
 The placeholder identifies the new desk in --order. When supplied, --slots must match the final
@@ -337,9 +337,17 @@ def hook_scripts():
             and path.is_file() and os.access(path, os.X_OK)]
 
 
-def temporary_desks():
-    marks = (rule["workspaceString"] for rule in query("workspacerules"))
-    return [int(mark.removeprefix(TEMPORARY_DESK)) for mark in marks if mark.startswith(TEMPORARY_DESK)]
+def desks_now():
+    """The workspaces by number, and which of them are temporary desks. One request asks for both, so a config
+    reload comes before the two answers or after them."""
+    out = hyprctl("-j", "--batch", "workspaces;workspacerules")[1].strip()
+    try:
+        workspaces, end = json.JSONDecoder().raw_decode(out)
+        rules = json.loads(out[end:])
+    except ValueError:
+        raise Failure(f"hyprctl could not list the desks: {out}")
+    marks = [rule["workspaceString"] for rule in rules if rule["workspaceString"].startswith(TEMPORARY_DESK)]
+    return {w["id"]: w for w in workspaces}, [int(mark.removeprefix(TEMPORARY_DESK)) for mark in marks]
 
 
 def make_temporary_desk(number, monitor):
@@ -349,15 +357,14 @@ def make_temporary_desk(number, monitor):
              f'hl.workspace_rule({{ workspace = "{number}", persistent = true{monitor_rule} }})')
 
 
-def configured_desks(workspaces):
-    temporary = temporary_desks()
+def configured_desks(workspaces, temporary):
     return [number for number, desk in workspaces.items()
             if number > 0 and desk.get("ispersistent") and number not in temporary]
 
 
-def panel_info(workspaces):
+def panel_info(workspaces, temporary):
     screens = screens_of(workspaces)
-    configured = configured_desks(workspaces)
+    configured = configured_desks(workspaces, temporary)
     if configured:
         desks = [number for number, desk in workspaces.items() if number > 0 and desk.get("ispersistent")]
     else:
@@ -381,7 +388,7 @@ def hook_args(moves, deletes, adds):
 def run_hooks(moves, deletes, adds):
     scripts = hook_scripts()
     if not scripts:
-        if configured_desks({w["id"]: w for w in query("workspaces")}):
+        if configured_desks(*desks_now()):
             raise Failure("Persistent desks need an executable workspaces-renumbered hook.")
         return
     args = hook_args(moves, deletes, adds)
@@ -655,7 +662,7 @@ def main():
     if INSTANCE and not RUNTIME_DIR:
         raise Failure("Cannot read the desktop session without XDG_RUNTIME_DIR.")
     if sys.argv[1:] == ["--panel"]:
-        print(json.dumps(panel_info({w["id"]: w for w in json.load(sys.stdin)})))
+        print(json.dumps(panel_info(*desks_now())))
         return
     if "--dry-run" in sys.argv:
         return rearrange({})
@@ -731,7 +738,7 @@ def rearrange(result):
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    workspaces = {w["id"]: w for w in query("workspaces")}
+    workspaces, temporary = desks_now()
     order, merges, new_of, moves, deletes, adds = parse_plan(args.order, args.delete, args.add, screens_of(workspaces))
     if args.slots is not None and args.slots != ",".join(str(new_of[number]) for number in order):
         raise Failure("Workspace numbering changed. Reopen the panel and check the order.")
@@ -755,7 +762,7 @@ def rearrange(result):
     names = {old: (str(new_of[old]) if old not in workspaces or plain_name(workspaces[old])
                    else workspaces[old]["name"]) for old in existing}
     returning = {new_of[old]: (names[old], workspaces[old].get("monitor"))
-                 for old in temporary_desks()
+                 for old in temporary
                  if old in existing and old in workspaces and workspaces[old].get("ispersistent")}
     destinations = new_of | deletes
     expected = {window["address"]: destinations[window["workspace"]["id"]] for window in windows

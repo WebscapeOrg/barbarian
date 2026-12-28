@@ -802,8 +802,8 @@ class PanelActions(unittest.TestCase):
           fs.writeFileSync(hooks + "/demo.sample", "exit 1", {mode: 0o755})
           fs.writeFileSync(hooks + "/index", "#!/bin/sh\\nexit 0\\n", {mode: 0o644})
           let desks = [1,2,3,4,5,6,8,11,12].map(id => ({id, monitor: id < 11 ? "A" : "B", ispersistent: id !== 8}))
-          fs.writeFileSync(home + "/hyprctl", '#!/bin/sh\\ncase "$1" in workspaces) echo ' +
-            "'" + JSON.stringify(desks) + "' ;; *) echo '{}' ;; esac\\n", {mode: 0o755})
+          fs.writeFileSync(home + "/hyprctl", '#!/bin/sh\\ncase "$*" in *"workspaces;workspacerules") echo ' +
+            "'" + JSON.stringify(desks) + "[]' ;; *) echo '{}' ;; esac\\n", {mode: 0o755})
           let bin = process.cwd() + "/plugin/bin/"
           let currentJob = null, jobs = []
           let readProc = {}, applyProc = {}, pickScript = bin+"ws-bg-pick", applyScript = bin+"bar-arrange-apply"
@@ -906,7 +906,7 @@ class PanelActions(unittest.TestCase):
             rows = desks.map(num => ({num, name: "Desk " + num, windows: 1, fresh: false}))
             assert.ok(syncDeskSlots())
             fs.writeFileSync(home + "/hyprctl", "#!/bin/sh\\necho '" + JSON.stringify(
-              liveIds.map(id => ({id, name: String(id), monitor: "A"}))) + "'\\n", {mode: 0o755})
+              liveIds.map(id => ({id, name: String(id), monitor: "A"}))) + "[]'\\n", {mode: 0o755})
           }
           function changesTheToolMakes() {
             renumberDesks()
@@ -1015,9 +1015,8 @@ class PanelActions(unittest.TestCase):
           assert.equal(wsEditing, -1)
           assert.equal(tileMenuOpen, false)
           assert.equal(readProc.command[5], 'move')
-          assert.match(readProc.command[2], /"[$]2" --panel/)
+          assert.match(readProc.command[2], /echo ---WS---; "[$]2" --panel;/)
           assert.doesNotMatch(readProc.command[2], /--order|--delete|--add/)
-          assert.match(readProc.command[2], /hyprctl workspaces/)
           assert.doesNotMatch(readProc.command[2], /basename/)
         """, "onOpenedChanged:")
         self.exercise("Reptile.qml", "load", """

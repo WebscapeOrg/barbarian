@@ -8,6 +8,7 @@ The pass runs against a stand-in for Hyprland's desks here, and was run against 
 import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -348,6 +349,8 @@ class StandInHyprland:
         return "ok"
 
     def hyprctl(self, *args):
+        if args[:2] == ("-j", "--batch"):
+            return 0, "\n\n\n".join(self.answer(request) for request in args[2].split(";"))
         return 0, self.answer(*args)
 
     def screen(self, n):
@@ -429,12 +432,27 @@ class Pass(unittest.TestCase):
         return desks
 
     def panel(self, desks):
-        with mock.patch.object(self.m, "hyprctl", desks.hyprctl):
-            return self.m.panel_info({w["id"]: w for w in self.m.query("workspaces")})
+        output = io.StringIO()
+        with mock.patch.object(self.m, "hyprctl", desks.hyprctl), contextlib.redirect_stdout(output), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--panel"]):
+            self.m.main()
+        return json.loads(output.getvalue())
 
     def temporary(self, desks):
         with mock.patch.object(self.m, "hyprctl", desks.hyprctl):
-            return sorted(self.m.temporary_desks())
+            return sorted(self.m.desks_now()[1])
+
+    def reload_before(self, desks, number):
+        """The stand-in's hyprctl, with a config reload just before request `number`, counted from 0."""
+        answer, requests = desks.hyprctl, []
+
+        def hyprctl(*args):
+            if len(requests) == number:
+                desks.reload()
+            requests.append(args)
+            return answer(*args)
+
+        return mock.patch.object(desks, "hyprctl", hyprctl)
 
     def test_session_desks_expire_at_reload_even_if_the_number_becomes_configured(self):
         desks = self.unconfigured_desks()
@@ -470,6 +488,22 @@ class Pass(unittest.TestCase):
                 self.assertTrue(self.panel(desks)["editable"])
                 made.append(sorted(desks.persistent))
         self.assertEqual(made, [[7, 8], [7, 8], [], [8], [], [7, 8]])
+
+    def test_a_reload_while_the_desks_are_read_neither_hides_desks_nor_refuses_a_change(self):
+        for number in range(4):
+            for read in (self.panel, self.change_without_a_hook):
+                desks = self.unconfigured_desks()
+                with mock.patch.object(self.m, "hyprctl", desks.hyprctl):
+                    self.m.make_desks({7: "Garden"}, "A")
+                with self.subTest(requests_before_reload=number, read=read.__name__), self.reload_before(desks, number):
+                    panel = read(desks)
+                    self.assertTrue(panel["editable"])
+                    self.assertLessEqual(set(range(1, 7)), {desk["id"] for desk in panel["desks"]})
+
+    def change_without_a_hook(self, desks):
+        with mock.patch.object(self.m, "hyprctl", desks.hyprctl):
+            self.m.run_hooks({1: 2}, {}, {})
+        return self.panel(desks)
 
     def test_a_second_addition_keeps_the_first_empty_session_desk(self):
         desks = self.unconfigured_desks()
