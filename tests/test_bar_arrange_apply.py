@@ -35,22 +35,20 @@ STOCK_45 = {"bar": {"layout": {
 }}}
 
 
-class CentreSections(unittest.TestCase):
-    """Omarchy 4.5 split the centre into centerBegin/center/centerEnd; the apply script
-    carries five lanes there and folds the flanks into `center` on a shell without the split."""
+class BarFiles(unittest.TestCase):
+    initial = STOCK
 
     def setUp(self):
-        self.home = Path(tempfile.mkdtemp())
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.home / ".config/omarchy").mkdir(parents=True)
         self.shell = self.home / ".config/omarchy/shell.json"
         self.hidden = self.home / ".config/omarchy/bar-hidden.json"
-        self.write(STOCK_45, {"left": [], "centerBegin": [], "center": [],
-                              "centerEnd": [], "right": []})
+        self.write(self.initial)
 
     def write(self, layout, hidden=None):
         self.shell.write_text(json.dumps(layout, indent=2) + "\n")
-        self.hidden.write_text(json.dumps(hidden or {"left": [], "centerBegin": [], "center": [],
-                                                     "centerEnd": [], "right": []}) + "\n")
+        empty = {lane: [] for lane in layout["bar"]["layout"]}
+        self.hidden.write_text(json.dumps(hidden or empty) + "\n")
 
     def run_apply(self, *args):
         return subprocess.run([str(SCRIPT), *args], capture_output=True, text=True,
@@ -64,6 +62,10 @@ class CentreSections(unittest.TestCase):
 
     def parked(self):
         return json.loads(self.hidden.read_text())
+
+
+class CentreSections(BarFiles):
+    initial = STOCK_45
 
     def test_a_three_section_bar_keeps_both_hidden_flanks(self):
         begin = {"index": 0, "entry": {"id": "test.first", "size": 14}}
@@ -138,34 +140,10 @@ class CentreSections(unittest.TestCase):
         self.hidden.write_text(json.dumps(hidden) + "\n")
         result = self.run_apply("--repair-hidden")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn({"id": "weather.test"}, json.loads(self.shell.read_text())["plugins"])
 
 
-class Apply(unittest.TestCase):
-    def setUp(self):
-        self.home = Path(tempfile.mkdtemp())
-        (self.home / ".config/omarchy").mkdir(parents=True)
-        self.shell = self.home / ".config/omarchy/shell.json"
-        self.hidden = self.home / ".config/omarchy/bar-hidden.json"
-        self.write(STOCK)
-
-    def write(self, layout, hidden=None):
-        self.shell.write_text(json.dumps(layout, indent=2) + "\n")
-        self.hidden.write_text(json.dumps(hidden or {"left": [], "center": [], "right": []}) + "\n")
-
-    def run_apply(self, *args):
-        result = subprocess.run([str(SCRIPT), *args], capture_output=True, text=True,
-                                env={**os.environ, "HOME": str(self.home)})
-        return result
-
-    def layout(self):
-        return json.loads(self.shell.read_text())["bar"]["layout"]
-
-    def ids(self, lane):
-        return [entry["id"] for entry in self.layout()[lane]]
-
-    def parked(self):
-        return json.loads(self.hidden.read_text())
-
+class Apply(BarFiles):
     def interrupt_layout(self, action):
         (self.home / "sitecustomize.py").write_text("""
 import os
@@ -384,6 +362,18 @@ os.replace = interrupt
         self.assertEqual(self.config()["plugins"], [])
         self.assertEqual(self.parked()["right"], [])
 
+    def test_equal_spacers_keep_their_own_places_after_a_move_and_a_deletion(self):
+        layout = copy.deepcopy(STOCK)
+        spacer = {"id": "omarchy.spacer", "size": 20}
+        layout["bar"]["layout"]["right"].extend([spacer, spacer, spacer])
+        hidden = {"index": 2, "entry": spacer}
+        self.write(layout, {"right": [hidden]})
+        result = self.run_apply("L:omarchy.spacer", "DEL:omarchy.spacer")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.layout()["left"][0], spacer)
+        self.assertEqual(self.layout()["right"].count(spacer), 1)
+        self.assertEqual(self.parked()["right"], [hidden])
+
     def test_an_id_it_does_not_recognise_changes_nothing(self):
         before = self.shell.read_text()
         result = self.run_apply("R:omarchy.clock", "R:nobody.here")
@@ -418,18 +408,11 @@ os.replace = interrupt
         """Another plugin's uninstaller may run while the panel writes: one at a time."""
         lock = self.home / ".config/omarchy/.bar-arrange-apply.lock"
         before = self.shell.read_text()
-        holder = subprocess.Popen(["flock", str(lock), "sleep", "3"])
-        try:
-            for _ in range(50):
-                if lock.exists():
-                    break
-                subprocess.run(["sleep", "0.05"])
+        with lock.open("w") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
             result = subprocess.run(["timeout", "1", str(SCRIPT), "R:omarchy.clock:hidden"],
                                     capture_output=True, text=True,
                                     env={**os.environ, "HOME": str(self.home)})
-        finally:
-            holder.kill()
-            holder.wait()
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertEqual(self.shell.read_text(), before)
         self.run_apply("R:omarchy.clock:hidden")

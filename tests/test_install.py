@@ -119,12 +119,7 @@ class Install(unittest.TestCase):
         self.stub("omarchy-shell", f'echo \'{{"sessionLocked":{str(bool(yes)).lower()}}}\'')
 
     def run_install(self, *args, extra=None):
-        env = {**(extra or {}), "HOME": str(self.home), "PATH": f"{self.bin}:{os.environ['PATH']}",
-               "OMARCHY_PATH": str(self.bin),   # the scripts prepend "$OMARCHY_PATH/bin" — stubs must win
-               "CALLS": str(self.calls), "COUNT": str(self.tmp / "count"),
-               "SHELL_ALIVE": str(self.shell_alive),
-               "BARBARIAN_UNINSTALL_SETTLE": "0",
-               "XDG_RUNTIME_DIR": str(self.runtime)}
+        env = {**(extra or {}), **self.waiter_env()}
         # The waiter runs only a committed installer, so it runs from a copy outside git: what this
         # clone has committed must not decide a test. A waiter that spins instead of sleeping fails
         # here rather than hanging the suite.
@@ -148,7 +143,6 @@ class Install(unittest.TestCase):
 
     def test_the_old_reptile_plugin_is_migrated_away(self):
         """Q-102: entry out of both files, folder to the trash, all in the install run."""
-        import json
         old = self.home / ".config/omarchy/plugins/tinkerbell.reptile"
         old.mkdir(parents=True)
         (old / "manifest.json").write_text("{}\n")
@@ -423,15 +417,25 @@ class Install(unittest.TestCase):
                 self.assertEqual(len(self.called("omarchy-restart-shell")), 1)
                 self.assertFalse(self.stamp.exists())
 
+    def interrupt_install(self, marker, ending=signal.SIGTERM):
+        run = subprocess.Popen([str(SCRIPT)], env=self.waiter_env(), stdin=subprocess.PIPE,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+        self.addCleanup(run.wait, timeout=5)
+        self.addCleanup(run.kill)
+        self.addCleanup(run.stdin.close)
+        deadline = time.monotonic() + 30
+        while not marker.exists() and run.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(marker.exists(), f"Installer did not reach {marker.name}")
+        run.send_signal(ending)
+        run.stdin.close()
+        return run.wait(timeout=30)
+
     def test_a_run_ended_during_the_restart_leaves_a_start_that_the_next_run_makes(self):
         starting = self.tmp / "starting"
-        self.stub("omarchy-restart-shell", f': > "{starting}"; exec /usr/bin/sleep 0.3')
-        run = subprocess.Popen([str(SCRIPT)], env=self.waiter_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(run.kill)
-        while not starting.exists() and run.poll() is None:
-            time.sleep(0.02)
-        run.terminate()
-        self.assertEqual(run.wait(timeout=30), 143)
+        self.stub("omarchy-restart-shell", f': > "{starting}"; read -r _ || true')
+        self.assertEqual(self.interrupt_install(starting), 143)
         self.assertIn("Panel.qml", self.installed())
         self.assertIn("--when-unlocked", "".join(self.called("systemd-run")))
         self.calls.write_text("")
@@ -482,13 +486,8 @@ class Install(unittest.TestCase):
     def test_a_run_ended_during_an_owed_restart_leaves_a_waiter_and_a_start(self):
         self.installed_with_a_restart_owed()
         starting = self.tmp / "starting"
-        self.stub("omarchy-restart-shell", f'rm -f "$SHELL_ALIVE"; : > "{starting}"; exec /usr/bin/sleep 0.3')
-        run = subprocess.Popen([str(SCRIPT)], env=self.waiter_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(run.kill)
-        while not starting.exists() and run.poll() is None:
-            time.sleep(0.02)
-        run.terminate()
-        self.assertEqual(run.wait(timeout=30), 143)
+        self.stub("omarchy-restart-shell", f'rm -f "$SHELL_ALIVE"; : > "{starting}"; read -r _ || true')
+        self.assertEqual(self.interrupt_install(starting), 143)
         self.assertIn("--when-unlocked", "".join(self.called("systemd-run")))
         self.assertEqual(self.stamp.read_text(), "stopped\n")
 
@@ -665,14 +664,8 @@ class Install(unittest.TestCase):
                 self.calls.write_text("")
                 self.stub("quickshell", self.SLOW_TO_END)
                 waits = self.tmp / f"waits-{status}"
-                self.stub("sleep", f': > "{waits}"; exec /usr/bin/sleep 0.1')
-                run = subprocess.Popen([str(SCRIPT)], env=self.waiter_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
-                self.addCleanup(run.kill)
-                while not waits.exists() and run.poll() is None:
-                    time.sleep(0.02)
-                run.send_signal(ending)
-                self.assertEqual(run.wait(timeout=30), status)
+                self.stub("sleep", f': > "{waits}"; read -r _ || true')
+                self.assertEqual(self.interrupt_install(waits, ending), status)
                 self.assertIn("--when-unlocked", "".join(self.called("systemd-run")))
                 self.assertEqual((self.home / ".local/state/omarchy/barbarian-restart-owed").read_text(), "stopped\n")
 
@@ -873,11 +866,11 @@ class Install(unittest.TestCase):
 
     def test_a_hung_hyprctl_counts_as_a_panel_on_screen(self):
         """Asked once, timed out once: a hang must not cost the timeout for every file."""
-        import time
-        self.stub("hyprctl", "exec sleep 30")
-        started = time.monotonic()
+        finished = self.tmp / "hyprctl-finished"
+        self.stub("hyprctl", f'sleep 30 && touch "{finished}"')
         result = self.run_install()
-        self.assertLess(time.monotonic() - started, 20, "the hang was waited out more than once")
+        self.assertFalse(finished.exists())
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Panel.qml", self.installed(), result.stdout + result.stderr)
         self.assertEqual(len(self.called("hyprctl")), 1)
 

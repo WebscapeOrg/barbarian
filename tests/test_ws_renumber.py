@@ -24,14 +24,13 @@ sys.dont_write_bytecode = True
 
 
 def load(tmp):
-    os.environ["WS_RENUMBER_BACKGROUNDS"] = str(tmp / "bg")
-    os.environ["WS_RENUMBER_LAYOUTS"] = str(tmp / "layouts")
-    os.environ["WS_RENUMBER_SCREENS"] = str(tmp / "screens")
-    os.environ["WS_RENUMBER_HOOKS"] = str(tmp / "hooks")
     loader = importlib.machinery.SourceFileLoader("ws_renumber", str(SCRIPT))
     spec = importlib.util.spec_from_loader("ws_renumber", loader)
     module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    with mock.patch.dict(os.environ, WS_RENUMBER_SETTLE="0", WS_RENUMBER_BACKGROUNDS=str(tmp / "bg"),
+                         WS_RENUMBER_LAYOUTS=str(tmp / "layouts"),
+                         WS_RENUMBER_SCREENS=str(tmp / "screens"), WS_RENUMBER_HOOKS=str(tmp / "hooks")):
+        loader.exec_module(module)
     module.LOG = tmp / "log"
     module.SNAPSHOTS = tmp / "snapshots"
     module.SESSION = None
@@ -41,7 +40,7 @@ def load(tmp):
 
 class Plan(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.m = load(self.tmp)
 
     def test_only_executable_hooks_run_and_each_uses_its_own_interpreter(self):
@@ -204,7 +203,7 @@ class Plan(unittest.TestCase):
 
 class Files(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.m = load(self.tmp)
         self.bg = self.tmp / "bg"
         for theme, pins in {"alpha": {1: "a", 2: "b", 3: "c"}, "beta": {3: "z"}}.items():
@@ -395,14 +394,10 @@ class StandInHyprland:
 
 class Pass(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.m = load(self.tmp)
-        self.m.SETTLE = 0
 
-    def test_session_desks_expire_at_reload_even_if_the_number_becomes_configured(self):
-        desks = StandInHyprland(False)
-        desks.configured.clear()
-        desks.persistent.clear()
+    def listen_for_reloads(self):
         self.m.SESSION = self.tmp
         observers = []
         start = self.m.subprocess.Popen
@@ -411,13 +406,22 @@ class Pass(unittest.TestCase):
             observer = start(*args, **kwargs)
             observers.append(observer)
             self.addCleanup(observer.wait, timeout=5)
+            self.addCleanup(observer.terminate)
             return observer
 
-        with socket.socket(socket.AF_UNIX) as events, \
-             mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
-             mock.patch.object(self.m.subprocess, "Popen", watch):
-            events.bind(str(self.tmp / ".socket2.sock"))
-            events.listen()
+        events = self.enterContext(socket.socket(socket.AF_UNIX))
+        events.bind(str(self.tmp / ".socket2.sock"))
+        events.listen()
+        events.settimeout(5)
+        self.enterContext(mock.patch.object(self.m.subprocess, "Popen", watch))
+        return events, observers
+
+    def test_session_desks_expire_at_reload_even_if_the_number_becomes_configured(self):
+        desks = StandInHyprland(False)
+        desks.configured.clear()
+        desks.persistent.clear()
+        events, observers = self.listen_for_reloads()
+        with mock.patch.object(self.m, "hyprctl", desks.hyprctl):
             self.m.make_desks({7: "New"}, "A")
             workspaces = {w["id"]: w for w in self.m.query("workspaces")}
             self.assertTrue(workspaces[7]["ispersistent"])
@@ -437,9 +441,17 @@ class Pass(unittest.TestCase):
         desks = StandInHyprland(False)
         desks.configured.clear()
         desks.persistent.clear()
+        events, observers = self.listen_for_reloads()
         self.renumber(desks, "1,2,3,4,5,6,7", True, add=["7:Garden"])
-        with mock.patch.object(self.m, "temporary_desks", return_value=[7]):
+        with events.accept()[0] as previous:
+            self.assertEqual(self.m.temporary_desks(), [7])
             self.renumber(desks, "1,2,3,4,5,6,7,8", True, add=["8:Hall"])
+            with events.accept()[0]:
+                previous.sendall(b"configreloaded>>\n")
+                observers[0].wait(timeout=5)
+                self.assertEqual(self.m.temporary_desks(), [7, 8])
+            observers[1].wait(timeout=5)
+            self.assertEqual(self.m.temporary_desks(), [])
         self.assertEqual(desks.persistent, {7, 8})
         self.assertEqual(desks.names[7], "Garden")
 
@@ -934,7 +946,7 @@ class Pass(unittest.TestCase):
 
 class WhatTheBarFollows(unittest.TestCase):
     def test_it_is_read_from_the_installed_quickshell(self):
-        tmp = Path(tempfile.mkdtemp())
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         module = load(tmp)
         for content, follows in ((b"\0openwindow\0changeworkspaceid\0", True), (b"\0openwindow\0", False)):
             (tmp / "quickshell").write_bytes(content)

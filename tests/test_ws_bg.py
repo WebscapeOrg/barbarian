@@ -35,7 +35,7 @@ def draw(path):
     path.write_bytes(path.name.encode())
 
 
-class Backgrounds(unittest.TestCase):
+class WallpaperFiles(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.home = self.tmp / "home"
@@ -48,11 +48,8 @@ class Backgrounds(unittest.TestCase):
         self.own_bg = self.home / ".config/omarchy/backgrounds/cat"
         self.own_bg.mkdir(parents=True)
         self.themes = self.tmp / "themes"
-        (self.themes / "cat/backgrounds").mkdir(parents=True)
-        # As Omarchy 4.5 ships it: the generated directory mirrors the theme's own folder, and
-        # the repair settles every pin on the shipped copy.
-        for name in ("1-a.jpg", "2-b.jpg", "3-c.jpg"):
-            draw(self.themes / "cat/backgrounds" / name)
+        self.shipped = self.themes / "cat/backgrounds"
+        self.shipped.mkdir(parents=True)
         self.wsbg = self.home / ".config/omarchy/workspace-backgrounds"
         self.pins = self.wsbg / "cat"
         self.pins.mkdir(parents=True)
@@ -76,6 +73,13 @@ class Backgrounds(unittest.TestCase):
         return {"HOME": str(self.home), "XDG_STATE_HOME": str(self.home / ".local/state"),
                 "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.calls),
                 "XDG_RUNTIME_DIR": str(self.tmp), "OMARCHY_THEMES_DIR": str(self.themes)}
+
+
+class Backgrounds(WallpaperFiles):
+    def setUp(self):
+        super().setUp()
+        for name in ("1-a.jpg", "2-b.jpg", "3-c.jpg"):
+            draw(self.shipped / name)
 
     def run_script(self, script, *args):
         result = subprocess.run([str(script), *map(str, args)], capture_output=True, text=True,
@@ -649,47 +653,11 @@ esac""")
         self.assertEqual(self.auto_image(2), "2-b.jpg")
 
 
-class Omarchy45Repair(unittest.TestCase):
+class Omarchy45Repair(WallpaperFiles):
     """Omarchy 4.5 renamed the bundled backgrounds (most to .webp) and made current/theme a
     generated directory rather than a symlink. Pins that pointed through it dangle — or
     silently resolve into whatever theme is current — so every run repairs them against their
     own theme first: shipped, then Dave's additions, then the generated directory."""
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.home = self.tmp / "home"
-        self.state = self.home / ".local/state/omarchy/current"
-        self.theme_bg = self.state / "theme/backgrounds"
-        self.theme_bg.mkdir(parents=True)
-        (self.state / "theme.name").write_text("cat\n")
-        for name in ("1-a.jpg", "2-b.jpg", "3-c.jpg"):
-            draw(self.theme_bg / name)
-        self.themes = self.tmp / "themes"
-        self.shipped = self.themes / "cat/backgrounds"
-        self.shipped.mkdir(parents=True)
-        self.own_bg = self.home / ".config/omarchy/backgrounds/cat"
-        self.own_bg.mkdir(parents=True)
-        self.wsbg = self.home / ".config/omarchy/workspace-backgrounds"
-        self.pins = self.wsbg / "cat"
-        self.pins.mkdir(parents=True)
-        shutil.copy(ENGINE, self.wsbg / ENGINE.name)
-        self.bin = self.tmp / "bin"
-        self.bin.mkdir()
-        self.calls = self.tmp / "calls"
-        self.calls.touch()
-        for name, body in (("omarchy-shell", "exit 0"),
-                           ("hyprctl", 'echo \'{"id": 9, "name": "9"}\'')):
-            path = self.bin / name
-            path.write_text(STUB.format(body=body))
-            path.chmod(0o755)
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def env(self):
-        return {"HOME": str(self.home), "XDG_STATE_HOME": str(self.home / ".local/state"),
-                "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.calls),
-                "XDG_RUNTIME_DIR": str(self.tmp), "OMARCHY_THEMES_DIR": str(self.themes)}
 
     def run_engine(self, desk):
         (self.bin / "hyprctl").write_text(STUB.format(body=f"""echo '{{"id": {desk}}}'"""))

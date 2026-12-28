@@ -148,26 +148,24 @@ class WindowIdentity(unittest.TestCase):
         return {"class": klass, "title": title, "address": address,
                 "at": [0, 0], "size": [100, 100], "floating": False}
 
+    DIFFERENT_WINDOWS = (
+        ("🐦 Magpie", "Holodeck"), ("Holodeck", "🐦 Magpie"),
+        ("Skylark", "🐦 Magpie"), ("🐦 Magpie", "Skylark"),
+        ("Skylark", "Holodeck"), ("Holodeck", "Skylark"),
+        ("Magpie Calendar", "🐦 Magpie"), ("🐦 Magpie", "Magpie Calendar"),
+        ("Magpie Calendar", "Holodeck"), ("Holodeck", "Magpie Calendar"),
+        ("✉️ Magpie Mail", "Magpie Calendar"), ("Skylark", "✉️ Magpie Mail"),
+        ("✉️ Magpie Mail", "Holodeck"), ("Holodeck", "✉️ Magpie Mail"),
+    )
+
     def test_existing_shell_windows_never_fill_another_plugin_recording(self):
-        for recorded, actual in [("🐦 Magpie", "Holodeck"), ("Holodeck", "🐦 Magpie"),
-                                 ("Skylark", "🐦 Magpie"), ("🐦 Magpie", "Skylark"),
-                                 ("Skylark", "Holodeck"), ("Holodeck", "Skylark"),
-                                 ("Magpie Calendar", "🐦 Magpie"), ("🐦 Magpie", "Magpie Calendar"),
-                                 ("Magpie Calendar", "Holodeck"), ("Holodeck", "Magpie Calendar"),
-                                 ("✉️ Magpie Mail", "Magpie Calendar"), ("Skylark", "✉️ Magpie Mail"),
-                                 ("✉️ Magpie Mail", "Holodeck"), ("Holodeck", "✉️ Magpie Mail")]:
+        for recorded, actual in self.DIFFERENT_WINDOWS:
             with self.subTest(recorded=recorded, actual=actual):
                 self.assertEqual(engine.assign([{"win": self.win(recorded)}],
                                                [self.win(actual)]), {})
 
     def test_floating_shell_windows_never_fill_another_plugin_recording(self):
-        for recorded, actual in [("🐦 Magpie", "Holodeck"), ("Holodeck", "🐦 Magpie"),
-                                 ("Skylark", "🐦 Magpie"), ("🐦 Magpie", "Skylark"),
-                                 ("Skylark", "Holodeck"), ("Holodeck", "Skylark"),
-                                 ("Magpie Calendar", "🐦 Magpie"), ("🐦 Magpie", "Magpie Calendar"),
-                                 ("Magpie Calendar", "Holodeck"), ("Holodeck", "Magpie Calendar"),
-                                 ("✉️ Magpie Mail", "Magpie Calendar"), ("Skylark", "✉️ Magpie Mail"),
-                                 ("✉️ Magpie Mail", "Holodeck"), ("Holodeck", "✉️ Magpie Mail")]:
+        for recorded, actual in self.DIFFERENT_WINDOWS:
             with self.subTest(recorded=recorded, actual=actual):
                 self.assertEqual(engine.match_floats([self.win(recorded)],
                                                      [self.win(actual)]), {})
@@ -776,42 +774,45 @@ class Reseat(unittest.TestCase):
                                  "size": [400, 800], "floating": False})
 
     def test_interrupted_rebuild_and_reseat_only_retile_the_original_tiles(self):
-        guest = dict(self.windows[0], address="0xf", floating=True)
         for operation in (engine.rebuild, engine._reseat_walk):
             for failure in ("second float", "first tile", "timeout"):
                 with self.subTest(operation=operation.__name__, failure=failure):
-                    floating = {guest["address"]}
-                    commands = []
+                    self.assert_interrupted_recovery(operation, failure)
 
-                    def dispatch(command):
-                        commands.append(command)
-                        if "window.float" not in command:
-                            return
-                        address = command.split("address:")[1].split('"')[0]
-                        if 'action = "enable"' in command:
-                            if failure == "second float" and address == "0x2":
-                                raise OSError("second float")
-                            floating.add(address)
-                        else:
-                            if failure == "first tile" and sum("disable" in c for c in commands) == 1:
-                                raise OSError("first tile")
-                            floating.discard(address)
+    def assert_interrupted_recovery(self, operation, failure):
+        guest = dict(self.windows[0], address="0xf", floating=True)
+        floating = {guest["address"]}
+        commands = []
 
-                    steps = [{"win": self.windows[0], "after": None}]
-                    args = [4, steps, {0: self.windows[0]}]
-                    if operation == engine._reseat_walk:
-                        args.append(None)
-                    with mock.patch.object(engine, "tiled_on", return_value=self.windows), \
-                         mock.patch.object(engine, "on_ws", return_value=self.windows + [guest]), \
-                         mock.patch.object(engine, "dispatch", side_effect=dispatch), \
-                         mock.patch.object(engine, "wait_until", return_value=failure != "timeout"), \
-                         mock.patch.object(engine, "default_split_ratio", return_value=1.2), \
-                         mock.patch.object(engine, "set_default_split_ratio") as ratio, \
-                         self.assertRaises((OSError, ValueError)):
-                        operation(*args)
-                    self.assertEqual(floating, {"0xf"})
-                    ratio.assert_called_with(1.2)
-                    self.assertIn('hl.dsp.layout("preselect x")', commands)
+        def dispatch(command):
+            commands.append(command)
+            if "window.float" not in command:
+                return
+            address = command.split("address:")[1].split('"')[0]
+            if 'action = "enable"' in command:
+                if failure == "second float" and address == "0x2":
+                    raise OSError("second float")
+                floating.add(address)
+            else:
+                if failure == "first tile" and sum("disable" in c for c in commands) == 1:
+                    raise OSError("first tile")
+                floating.discard(address)
+
+        steps = [{"win": self.windows[0], "after": None}]
+        args = [4, steps, {0: self.windows[0]}]
+        if operation == engine._reseat_walk:
+            args.append(None)
+        with mock.patch.object(engine, "tiled_on", return_value=self.windows), \
+             mock.patch.object(engine, "on_ws", return_value=self.windows + [guest]), \
+             mock.patch.object(engine, "dispatch", side_effect=dispatch), \
+             mock.patch.object(engine, "wait_until", return_value=failure != "timeout"), \
+             mock.patch.object(engine, "default_split_ratio", return_value=1.2), \
+             mock.patch.object(engine, "set_default_split_ratio") as ratio, \
+             self.assertRaises((OSError, ValueError)):
+            operation(*args)
+        self.assertEqual(floating, {"0xf"})
+        ratio.assert_called_with(1.2)
+        self.assertIn('hl.dsp.layout("preselect x")', commands)
 
     def record_at(self, path):
         pathlib.Path(path).write_text(json.dumps(self.record))
@@ -1332,26 +1333,28 @@ class TerminalPrivacy(unittest.TestCase):
         for floating in (False, True):
             for program in ([], ["/bin/viewer"], ["viewer", "private-example"]):
                 with self.subTest(floating=floating, program=program):
-                    self.windows[:] = [dict(self.window, floating=floating)]
-                    with mock.patch.object(engine, "terminal_session", return_value=("/work", program, "/bin/bash")):
-                        engine.take_snapshot(1)
-                    key = "floating" if floating else "windows"
-                    saved = json.loads(self.path.read_text())[key][0]
-                    self.windows[:] = [dict(self.window, title=saved["title"], floating=floating,
-                                           at=[120, 40], placeholder="abcdef")]
-                    engine.take_snapshot(1)
-                    new = json.loads(self.path.read_text())[key][0]
-                    self.assertEqual(new["at"], [120, 40])
-                    self.assertIn("/work", json.dumps(new))
-                    self.assertNotIn("private-example", json.dumps(new))
-                    if not program:
-                        self.assertEqual(new["launch"], saved["launch"])
-                    elif len(program) == 1:
-                        self.assertEqual(new["offer"]["program"], "viewer")
-                        self.assertEqual(new["offer"]["run"], saved["offer"]["run"])
-                    else:
-                        self.check_fresh_terminal(new)
+                    self.assert_placeholder_resave(floating, program)
 
+    def assert_placeholder_resave(self, floating, program):
+        self.windows[:] = [dict(self.window, floating=floating)]
+        with mock.patch.object(engine, "terminal_session", return_value=("/work", program, "/bin/bash")):
+            engine.take_snapshot(1)
+        key = "floating" if floating else "windows"
+        saved = json.loads(self.path.read_text())[key][0]
+        self.windows[:] = [dict(self.window, title=saved["title"], floating=floating,
+                               at=[120, 40], placeholder="abcdef")]
+        engine.take_snapshot(1)
+        new = json.loads(self.path.read_text())[key][0]
+        self.assertEqual(new["at"], [120, 40])
+        self.assertIn("/work", json.dumps(new))
+        self.assertNotIn("private-example", json.dumps(new))
+        if not program:
+            self.assertEqual(new["launch"], saved["launch"])
+        elif len(program) == 1:
+            self.assertEqual(new["offer"]["program"], "viewer")
+            self.assertEqual(new["offer"]["run"], saved["offer"]["run"])
+        else:
+            self.check_fresh_terminal(new)
 
     def test_sanitized_record_matches_the_real_title(self):
         with mock.patch.object(engine, "terminal_session", return_value=("/work", [], "/bin/bash")):

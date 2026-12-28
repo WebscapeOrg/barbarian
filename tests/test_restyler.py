@@ -1,4 +1,3 @@
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -40,6 +39,10 @@ class Restyler(unittest.TestCase):
           assert.match(status.textContent, /could not copy/i)
           assert.equal(timers.size, 1)
         """
-        result = subprocess.run([shutil.which("node")], input=fixture + handler + checks,
+        result = subprocess.run(["node"], input=fixture + handler + checks,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14,12 +14,30 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = [ROOT / "plugin/Reptile.qml", ROOT / "plugin/Panel.qml"]
 NODE = shutil.which("node")
+
+
+def regex_end(text, opening):
+    previous = text[:opening].rstrip()
+    if previous[-1:] not in "(,=:[!&|?{};" and not previous.endswith(("return", "match", "replace", "split")):
+        return opening
+    index = opening + 1
+    while index < len(text) and text[index] != "\n":
+        if text[index] == "\\":
+            index += 2
+            continue
+        index += 1
+        if text[index - 1] == "/":
+            while index < len(text) and text[index].isalpha():
+                index += 1
+            break
+    return min(index, len(text))
 
 
 def blank_strings_and_comments(text):
@@ -59,30 +77,11 @@ def blank_strings_and_comments(text):
             out[i] = " "
             i += 1
             continue
-        # A regex literal (Reptile's bodies do use /'/g): a / that follows an operator or a
-        # keyword opens one, and its quotes must not be taken for strings.
         if c == "/":
-            prev = text[:i].rstrip()
-            trigger = prev[-1:] in "(,=:[!&|?{};" or prev.endswith("return") \
-                or prev.endswith("match") or prev.endswith("replace") or prev.endswith("split")
-            if trigger:
-                out[i] = " "
-                i += 1
-                while i < n:
-                    if text[i] == "\\":
-                        out[i] = out[i + 1] = " "
-                        i += 2
-                        continue
-                    if text[i] == "\n":
-                        break    # a regex never spans lines; this was division after all
-                    done = text[i] == "/"
-                    out[i] = " "
-                    i += 1
-                    if done:
-                        while i < n and text[i].isalpha():   # flags
-                            out[i] = " "
-                            i += 1
-                        break
+            end = regex_end(text, i)
+            if end > i:
+                out[i:end] = " " * (end - i)
+                i = end
                 continue
         i += 1
     return "".join(out)
@@ -108,12 +107,14 @@ def scan_source(text):
     functions = []
     for m in re.finditer(r"\bfunction\s+(\w+)\s*\(", clean):
         name = m.group(1)
-        brace = clean.index("{", m.end() - 1)
+        brace = clean.find("{", m.end() - 1)
+        if brace < 0:
+            raise ValueError(f"Missing body of {name}")
         close = balanced(clean, brace)
         if close < 0:
-            continue
+            raise ValueError(f"Missing closing brace of {name}")
         params_end = clean.index(")", m.end() - 1)
-        params = [p.strip() for p in clean[m.end():params_end].split(",") if p.strip()]
+        params = [p.partition(":")[0].strip() for p in clean[m.end():params_end].split(",") if p.strip()]
         functions.append((name, params, text[brace + 1:close]))
     names = {m.group(1) for m in re.finditer(r"\bid:\s*(\w+)", clean)}
     names |= {m.group(1) for m in re.finditer(r"\bproperty\s+(?:readonly\s+)?[\w.<>{}\[\]]+\s+(\w+)", clean)}
@@ -145,13 +146,10 @@ const env = {};
 for (const name of known) env[name] = benign();
 const failures = [];
 for (const [name, params, body] of __FUNCTIONS__) {
+  const run = new Function("env", "args",
+    "with (env) { const __f = function(" + params.join(",") + ") { " + body +
+    " }; return __f(...args); }");
   try {
-    // The inner function is BORN inside the with-block, so exactly the declared names are
-    // visible to the body; anything else is a ReferenceError. (A function created outside
-    // the with and called inside it resolves in its own closure — global — and sees nothing.)
-    const run = new Function("env", "args",
-      "with (env) { const __f = function(" + params.join(",") + ") { " + body +
-      " }; return __f(...args); }");
     run(env, params.map(benign));
   } catch (error) {
     if (error instanceof ReferenceError) failures.push(name + ": " + error.message);
@@ -162,9 +160,6 @@ for (const [name, params, body] of __FUNCTIONS__) {
 if (failures.length) { console.log(failures.join("\n")); process.exit(1); }
 console.log("bodies ok");
 """
-
-
-import tempfile
 
 
 def run_harness(functions, names):
@@ -195,6 +190,21 @@ def run_harness(functions, names):
 
 
 class QmlBodies(unittest.TestCase):
+    def test_typed_ipc_parameters_do_not_hide_an_undefined_name(self):
+        source = "function open(name: string): string { return missingApp(name) }"
+        result = run_harness(*scan_source(source))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missingApp", result.stdout)
+
+    def test_broken_functions_do_not_count_as_checked(self):
+        result = run_harness(*scan_source("function broken() { let count = }"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SyntaxError", result.stderr)
+
+    def test_incomplete_functions_are_reported(self):
+        with self.assertRaisesRegex(ValueError, "opening"):
+            scan_source("function opening() { return 1")
+
     def test_every_declared_name_resolves_or_the_body_names_it(self):
         """A ReferenceError here is a typo'd property or id — the class qmllint passes and a
         real machine hits on the line that runs."""
@@ -255,11 +265,20 @@ class PanelActions(unittest.TestCase):
             if function in wanted:
                 wanted.remove(function)
                 script += f"function {function}({','.join(params)}) {{ {body} }}\n"
+        self.assertFalse(wanted, f"Missing QML functions in {name}: {sorted(wanted)}")
         if handler:
             start = source.index("{", source.rindex(handler) if handler.startswith("readonly") else source.index(handler))
             script += "function handle() " + source[start:balanced(blank_strings_and_comments(source), start)+1]
-        result = subprocess.run([NODE], input=script + "\n" + scenario, capture_output=True, text=True)
+        result = subprocess.run([NODE], input=script + "\n" + scenario, cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def check_offscreen(self, directory, *cases):
+        result = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", directory, "-o", "-,txt"],
+                                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "basic"},
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        passed = re.findall(r"^PASS\s+: .*::(test_\w+)\(", result.stdout, re.MULTILINE)
+        self.assertCountEqual(passed, cases, result.stdout)
 
     def test_layout_panel_only_scans_launchers_for_the_visible_quick_apps_tab(self):
         self.exercise("Reptile.qml", "quickAppsLoad selectTab", """
@@ -444,7 +463,8 @@ class PanelActions(unittest.TestCase):
             moveItem(lane, 0, 1)
             endGesture('Move')
             handle()
-            assert.deepEqual(saves.pop(), ['Second','First'])
+            assert.deepEqual(saves, [['Second','First']])
+            saves = []
             assert.equal(changes.length, 1)
             changes = []
             for (let previous of [true, false]) {
@@ -495,11 +515,7 @@ class PanelActions(unittest.TestCase):
                         }
                       }
                     }""" % (item, row, drag, source[start:end]))
-                result = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", directory, "-o", "-,txt"],
-                                        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("3 passed", result.stdout)
+                self.check_offscreen(directory, "test_fill")
 
     def test_theme_grid_keys(self):
         source = (ROOT / "plugin/ThemeGrid.qml").read_text()
@@ -509,11 +525,7 @@ class PanelActions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             template = (ROOT / "tests/theme-grid.qml.in").read_text()
             (Path(directory) / "tst_grid.qml").write_text(template.replace("GRID_BODY", grid))
-            result = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", directory, "-o", "-,txt"],
-                                    env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "basic"},
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("PASS   : qmltestrunner::ThemeGrid::test_filter", result.stdout)
+            self.check_offscreen(directory, "test_filter_reuses_cards_and_moves_selection", "test_protect_active_broken_link")
 
     def test_board_pointer_actions(self):
         source = (ROOT / "plugin/Reptile.qml").read_text()
@@ -531,11 +543,8 @@ class PanelActions(unittest.TestCase):
             test.write_text((ROOT / "tests/board.qml.in").read_text()
                             .replace("BOARD_DELEGATES", delegates)
                             .replace("BOARD_ACTIONS", labels.replace("Style.", "root.style.") + actions))
-            result = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", directory, "-o", "-,txt"],
-                                    env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "basic"},
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("6 passed", result.stdout)
+            self.check_offscreen(directory, "test_remove_marks_and_placement_priority", "test_drag_to_swap",
+                                 "test_placement", "test_resize")
 
 
     def test_a_long_error_stays_inside_both_panels(self):
@@ -562,11 +571,7 @@ class PanelActions(unittest.TestCase):
                         function test_width() { verify(errText.contentWidth <= root.width, errText.contentWidth) }
                       }
                     }""" % line)
-                result = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", directory, "-o", "-,txt"],
-                                        env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "basic"},
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("3 passed", result.stdout)
+                self.check_offscreen(directory, "test_width")
 
     def test_external_layout_edit_is_named_in_the_panel(self):
         with tempfile.TemporaryDirectory() as home:
@@ -593,10 +598,10 @@ class PanelActions(unittest.TestCase):
         """, "onExited: function(status)")
 
     def test_panel_reads_real_hook_eligibility_and_previews_each_screens_numbers(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
         self.exercise("Panel.qml", "readRows loadRows displayName fillWorkspaces syncDeskSlots deskPlan "
-                      "spareDeskNumbers addDesk moveDesk renumberDesks", """
+                      "spareDeskNumbers addDesk moveDesk renumberDesks", "const home = " + json.dumps(home) + """
           const fs = require("node:fs"), child = require("node:child_process")
-          const home = fs.mkdtempSync(require("node:os").tmpdir() + "/desks-")
           let shell = home + "/.config/omarchy", state = home + "/.local/state/omarchy"
           let hooks = shell + "/hooks/workspaces-renumbered.d"
           fs.mkdirSync(hooks + "/subdir", {recursive: true})
@@ -908,7 +913,7 @@ class PanelActions(unittest.TestCase):
           assert.match(notes[0], /saved/i)
         """, "id: jobError; waitForEnd: true }\n    onExited: function(status)")
 
-    def test_background_removal_uses_confirmed_pins_and_preserves_history_on_failure(self):
+    def test_background_removal_and_undo_use_the_confirmed_pins(self):
         self.exercise("Panel.qml", "bgRemove applyBgRemove applyBgRestore", """
           let path = 'picture', bgThemeList = [path], bgPicking = 1, bgPickingPin = 'stable'
           let rows = [{num: 1, bgPin: 'stable'}, {num: 2, bgPin: 'other'}]

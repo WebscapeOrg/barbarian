@@ -22,7 +22,7 @@ ShellRoot {
       const editor = panel.children.find(child => child instanceof Barbarian.Reptile)
       return JSON.stringify({
         opened: panel.opened, ready: panel.rowsReady, error: panel.loadError,
-        hidden: left.count && left.get(0).hid, dirty: panel.dirty, lane: panel.curLane,
+        hidden: left.count ? left.get(0).hid : null, dirty: panel.dirty, lane: panel.curLane,
         layouts: editor.opened, tab: editor.tab, desk: editor.deskName,
         tiles: editor.wins.length, features: editor.featuresReady
       })

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import tempfile
@@ -12,8 +13,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = Path("/usr/share/omarchy/shell")
-SWAY = os.environ.get("BARBARIAN_TEST_SWAY") or shutil.which("sway")
-PANEL_TOOLS = SWAY and SHELL.is_dir() and all(shutil.which(name) for name in ("qs", "wtype", "dbus-daemon"))
+SYSTEM_PATH = "/usr/bin:/bin"
+SWAY = os.environ.get("BARBARIAN_TEST_SWAY") or shutil.which("sway", path=SYSTEM_PATH)
+PANEL_TOOLS = SWAY and SHELL.is_dir() and all(
+    shutil.which(name, path=SYSTEM_PATH) for name in ("qs", "wtype", "dbus-daemon"))
 
 
 class PrivateDesktop(unittest.TestCase):
@@ -29,7 +32,7 @@ class PrivateDesktop(unittest.TestCase):
         for folder in (self.runtime, self.home / "bin", data, self.engine / "snapshots",
                        self.state / "current/theme/backgrounds", self.home / "omarchy/themes"):
             folder.mkdir(mode=0o700, parents=True)
-        self.env = dict(HOME=str(self.home), PATH=f"{self.home}/bin:/usr/bin:/bin", LANG="C.UTF-8",
+        self.env = dict(HOME=str(self.home), PATH=f"{self.home}/bin:{SYSTEM_PATH}", LANG="C.UTF-8",
                         OMARCHY_PATH=str(self.home / "omarchy"), XDG_RUNTIME_DIR=str(self.runtime),
                         XDG_DATA_HOME=str(data), XDG_DATA_DIRS=str(data))
         for tool in ("ws-layout", "quick-app", "reptile_features.py"):
@@ -47,9 +50,9 @@ esac""")
         (self.home / "activeworkspace.json").write_text('{"id":1,"name":"Studio"}')
         (self.home / "monitors.json").write_text(
             '[{"name":"HEADLESS-1","width":1600,"height":1000,"scale":1,"reserved":[0,30,0,0]}]')
-        windows = [{"class": name, "title": name, "address": f"0x{i+1}", "workspace": {"id": 1, "name": "Studio"},
-                    "at": [i * 800, 30], "size": [800, 970], "floating": False}
-                   for i, name in enumerate(("paint", "notes"))]
+        windows = [{"class": name, "title": name, "address": f"0x{index + 1}", "workspace": {"id": 1, "name": "Studio"},
+                    "at": [index * 800, 30], "size": [800, 970], "floating": False}
+                   for index, name in enumerate(("paint", "notes"))]
         (self.home / "clients.json").write_text(json.dumps(windows))
 
     def stub(self, name, body):
@@ -75,17 +78,17 @@ class LayoutCommands(PrivateDesktop):
         self.layout("snapshot", "1", "--quiet")
         path = self.engine / "snapshots/ws1.json"
         record = json.loads(path.read_text())
-        self.assertEqual([w["class"] for w in record["windows"]], ["paint", "notes"])
+        self.assertEqual([window["class"] for window in record["windows"]], ["paint", "notes"])
         self.layout("edit", "1", "swap", "0", "1")
         self.layout("edit", "1", "share", "1", "0.6")
         self.layout("edit", "1", "add", "studio", "1", "d")
         desk = json.loads(self.layout("desks"))["desks"][0]
-        self.assertEqual([w["class"] for w in desk["windows"]], ["notes", "paint", "studio"])
+        self.assertEqual([window["class"] for window in desk["windows"]], ["notes", "paint", "studio"])
         self.assertFalse(desk["windows"][2]["open"])
         self.layout("edit", "1", "remove", "2")
         reopened = json.loads(self.layout("desks"))["desks"][0]
         self.assertTrue(reopened["recorded"])
-        self.assertEqual([w["class"] for w in reopened["windows"]], ["notes", "paint"])
+        self.assertEqual([window["class"] for window in reopened["windows"]], ["notes", "paint"])
         self.assertEqual(reopened["windows"][1]["share"], 0.6)
         self.assertEqual(json.loads(path.read_text())["windows"][1]["share"], 0.6)
 
@@ -141,19 +144,20 @@ class PanelSession(PrivateDesktop):
                         WLR_LIBINPUT_NO_DEVICES="1", XDG_DATA_DIRS="/usr/share")
         bus = self.start("dbus-daemon", "--session", "--nofork", "--nopidfile", "--print-address=1",
                          output=subprocess.PIPE)
-        self.env["DBUS_SESSION_BUS_ADDRESS"] = bus.stdout.readline().decode().strip()
+        self.assertTrue(select.select([bus.stdout], [], [], 15)[0], "Private bus did not start")
+        self.env["DBUS_SESSION_BUS_ADDRESS"] = os.read(bus.stdout.fileno(), 4096).decode().strip()
         self.assertTrue(self.env["DBUS_SESSION_BUS_ADDRESS"])
         config = self.home / "sway.conf"
         config.write_text("output HEADLESS-1 mode 1600x1000\nxwayland disable\nswaybg_command -\nseat seat0 fallback true\n")
         sway = self.start(SWAY, "-c", config, LD_LIBRARY_PATH=str(Path(SWAY).resolve().parents[1] / "lib"))
         self.env["WAYLAND_DISPLAY"] = self.wait_for(sway, self.display)
-        # Keep a keyboard attached between keystrokes so Qt retains keyboard focus.
+        # Invariant: Qt loses keyboard focus if the last virtual keyboard disconnects.
         self.start("wtype", "-s", "3600000")
         self.shell = self.start("qs", "-p", self.shell_file)
         self.expect(opened=False)
 
     def display(self):
-        return next((p.name for p in self.runtime.glob("wayland-*") if p.is_socket()), None)
+        return next((path.name for path in self.runtime.glob("wayland-*") if path.is_socket()), None)
 
     def wait_for(self, process, probe):
         deadline = time.monotonic() + 15
@@ -200,6 +204,18 @@ class PanelSession(PrivateDesktop):
         self.invoke("wtype", "-k", "Escape")
         self.expect(layouts=False)
 
+    def test_clicking_outside_the_panel_applies_the_edit(self):
+        layout = {"left": [{"id": "test.clock"}], "center": [], "right": [{"id": "atlas.arrange"}]}
+        shell = self.config / "shell.json"
+        shell.write_text(json.dumps({"bar": {"layout": layout}}))
+        self.open(hidden=False)
+        self.invoke("wtype", "-k", "x")
+        self.expect(hidden=True, dirty=True)
+        self.invoke("python3", ROOT / "tests/nested/vptr.py", "1600", "1000",
+                    "move", "80", "880", "glide", "100", "900", "2", "down", "up")
+        self.expect(opened=False, ready=True)
+        self.assertEqual(json.loads(shell.read_text())["bar"]["layout"]["left"], [])
+
     def test_hide_undo_redo_save_cancel_and_show(self):
         widget = {"id": "test.clock", "format": "HH mm"}
         parked = {"entry": {"id": "test.summary", "detail": True}, "index": 0}
@@ -234,3 +250,7 @@ class PanelSession(PrivateDesktop):
         self.expect(opened=False, ready=True)
         self.assertEqual(json.loads(shell.read_text())["bar"]["layout"]["left"], [widget])
         self.assertEqual(json.loads(hidden.read_text())["left"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -47,7 +47,7 @@ class PanelSources(unittest.TestCase):
         reads jpg/jpeg/png alone would show nearly nothing (the engine side went in with the
         4.5 pin repair)."""
         source = (Path(__file__).resolve().parent.parent / "plugin/Panel.qml").read_text()
-        self.assertIn("/\.(jpg|jpeg|png|webp)$/i", source)
+        self.assertIn(r"/\.(jpg|jpeg|png|webp)$/i", source)
 
 
 class FeatureTest(unittest.TestCase):
