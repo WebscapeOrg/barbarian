@@ -1051,6 +1051,22 @@ class RecordingSafety(unittest.TestCase):
         self.original = '{"workspace":1,"windows":[{"class":"editor","at":[0,0],"size":[200,100]}]}'
         self.path.write_text(self.original)
 
+    def test_snapshot_uses_one_measurement_for_all_floating_windows(self):
+        windows = [dict(WindowIdentity.win("Folder", "0x1", "org.gnome.Nautilus"), floating=True),
+                   dict(WindowIdentity.win("Notes", "0x2", "bluebubbles"), floating=True)]
+        geometry = {"x": 0, "y": 0, "w": 800, "h": 600}
+        with mock.patch.object(engine, "on_ws", return_value=windows), \
+             mock.patch.object(engine, "ws_name", return_value="Desk"), \
+             mock.patch.object(engine, "desk_geometry", return_value=geometry) as measure:
+            self.assertEqual(engine.take_snapshot(1), 0)
+        self.assertEqual(len(json.loads(self.path.read_text())["floating"]), 2)
+        measure.assert_called_once()
+
+    def test_desktop_reads_launch_the_client_directly(self):
+        with mock.patch.object(engine.subprocess, "run", return_value=mock.Mock(stdout="int: 4")) as run:
+            self.assertEqual(engine.option_numbers("general:gaps_in"), [4])
+        run.assert_called_once_with(["hyprctl", "getoption", "general:gaps_in"], capture_output=True, text=True)
+
     def test_bad_queries_never_replace_a_recording_or_close_a_window(self):
         answers = {"activeworkspace": '{"id":1}', "workspaces": '[{"id":1,"name":"Desk"}]', "clients": "[]"}
         for query, status, output in [("activeworkspace", 1, '{"id":1}'), ("activeworkspace", 0, "{}"),
