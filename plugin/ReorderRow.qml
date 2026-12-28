@@ -200,8 +200,6 @@ Item {
     function onRowsMoved() { Qt.callLater(function() { row.layoutVersion++ }) }
   }
 
-  Item { id: dragHandle }
-
   MouseArea {
     id: pointer
     anchors.fill: parent
@@ -211,8 +209,6 @@ Item {
     acceptedButtons: Qt.LeftButton
     cursorShape: row.controller.active ? Qt.ClosedHandCursor
       : row.hoveredIndex >= 0 ? Qt.OpenHandCursor : Qt.ArrowCursor
-    drag.target: row.reorderable ? dragHandle : null
-    drag.axis: Drag.XAndYAxis
     property int pressedIndex: -1
     property point pressPosition: Qt.point(0, 0)
 
@@ -231,15 +227,16 @@ Item {
       pressPosition = mapToItem(row.controller, mouse.x, mouse.y)
       row.selected(pressedIndex)
     }
-    drag.onActiveChanged: {
-      if (drag.active && pressedIndex >= 0)
-        row.controller.begin(row, pressedIndex, pressPosition,
-          pointer.mapToItem(row.controller, pointer.mouseX, pointer.mouseY))
-    }
     onPositionChanged: function(mouse) {
       if (row.controller.active && row.controller.sourceRow === row)
         row.controller.update(mapToItem(row.controller, mouse.x, mouse.y))
-      else if (!row.controller.busy && !pressed) {
+      else if (pressed && pressedIndex >= 0 && row.reorderable) {
+        var point = mapToItem(row.controller, mouse.x, mouse.y)
+        var distance = Math.max(Math.abs(point.x - pressPosition.x), Math.abs(point.y - pressPosition.y))
+        if (distance <= Qt.styleHints.startDragDistance) return
+        row.controller.begin(row, pressedIndex, pressPosition, point)
+        pressedIndex = -1
+      } else if (!row.controller.busy && !pressed) {
         var index = row.indexAt(mouse.x, mouse.y)
         if (index >= 0) row.selected(index)
       }

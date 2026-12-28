@@ -200,6 +200,16 @@ Item {
       wait(5)
     }
 
+    function test_firstMovePastThresholdLiftsTile() {
+      var point = press(leftRow, 0)
+      var distance = Qt.styleHints.startDragDistance + 1
+      pointerAt(point.x + distance, point.y)
+      compare(controller.active, true)
+      compare(controller.previewX, point.x + distance - controller.grabOffset.x)
+      release(Qt.point(point.x + distance, point.y))
+      compare(scene.dropCount, 1)
+    }
+
     function test_preservesGrabOffset() {
       var point = begin(leftRow, 1, 7, 8)
       compare(controller.grabOffset.x, 7)
