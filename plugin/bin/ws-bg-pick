@@ -25,7 +25,7 @@ GENERATED="$(readlink -f "$CURRENT")/backgrounds"
 identity() {
   local picture="$1" stem base ext
   if [[ ! "${picture%/*}" -ef "$GENERATED" ]]; then
-    printf '%s\n' "$picture"
+    printf -v "$2" '%s' "$picture"
     return
   fi
   stem="${picture##*/}"
@@ -34,7 +34,7 @@ identity() {
               "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$THEME/backgrounds"; do
     for ext in "${picture##*.}" webp jpg jpeg png; do
       if [ -f "$base/$stem.$ext" ]; then
-        printf '%s\n' "$base/$stem.$ext"
+        printf -v "$2" '%s' "$base/$stem.$ext"
         return
       fi
     done
@@ -43,23 +43,24 @@ identity() {
 }
 
 list_pins() {
-  local pin picture tile stable
-  declare -A tiles=()
-  for tile in "$GENERATED"/*; do
-    [ -f "$tile" ] || continue
-    stable="$(identity "$tile")" || continue
-    tiles["$stable"]="$tile"
-  done
+  local pin picture stem tile stable shown
   for pin in "$PINDIR"/ws*.*; do
     [ -f "$pin" ] || continue
     picture="$(readlink -- "$pin" || realpath -- "$pin")"
-    printf '%s|%s\n' "$pin" "${tiles[$picture]:-$picture}"
+    shown="$picture"
+    stem="${picture##*/}"
+    for tile in "$GENERATED/${stem%.*}".*; do
+      [ -f "$tile" ] || continue
+      identity "$tile" stable || continue
+      if [[ "$stable" == "$picture" ]]; then shown="$tile"; fi
+    done
+    printf '%s|%s\n' "$pin" "$shown"
   done
 }
 
 case "${1:-}" in
   --pins) list_pins; exit 0 ;;
-  --identity) identity "${2:?}"; exit 0 ;;
+  --identity) identity "${2:?}" stable; printf '%s\n' "$stable"; exit 0 ;;
   ''|*[!0-9]*) echo "Expected a workspace number." >&2; exit 1 ;;
 esac
 N="$1"
@@ -92,7 +93,7 @@ if [[ "$CHOICE" == "$PINDIR/ws$N."* && "${CHOICE%/*}" == "$PINDIR" ]]; then
 elif [ "$CHOICE" != "default" ]; then
   SRC="$(realpath -s -- "$CHOICE")"
   [ -f "$SRC" ] || { echo "ws-bg-pick: no such image: $SRC" >&2; exit 1; }
-  SRC="$(identity "$SRC")" || { echo "This theme has no lasting copy of the picture." >&2; exit 1; }
+  identity "$SRC" SRC || { echo "This theme has no lasting copy of the picture." >&2; exit 1; }
   ext="${SRC##*.}"
   [[ "$ext" =~ ^[[:alnum:]]+$ ]] || ext=image
   staged="$(mktemp -d "$PINDIR/.pin-XXXXXX")"

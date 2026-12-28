@@ -475,6 +475,17 @@ esac""")
         self.assertTrue(entry.is_symlink())
         self.assertEqual(self.pinned(), {"ws2.jpg": str(entry), "ws3.jpg": str(entry)})
 
+    def test_listing_pins_only_resolves_pictures_with_a_matching_name(self):
+        for index in range(12):
+            draw(self.theme_bg / f"unused-{index}.jpg")
+        self.pin(1, self.themes / "cat/backgrounds/2-b.jpg")
+        (self.theme_bg / "2-b.jpg").rename(self.theme_bg / "2-b.webp")
+        result = subprocess.run(["bash", "-x", PICK, "--pins"], capture_output=True,
+                                text=True, env=self.env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f"{self.pins}/ws1.jpg|{self.theme_bg}/2-b.webp")
+        self.assertNotIn("identity " + str(self.theme_bg / "unused-"), result.stderr)
+
     def test_pick_hide_and_restore_share_the_shipped_identity(self):
         image = self.theme_bg / "2-b.jpg"
         stable = self.themes / "cat/backgrounds/2-b.jpg"
