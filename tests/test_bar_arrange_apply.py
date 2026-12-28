@@ -76,6 +76,13 @@ class CentreSections(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.layout()["center"], [end["entry"], begin["entry"]])
 
+    def test_an_older_bar_keeps_the_strip_when_a_split_panel_asks_for_a_flank(self):
+        for side in ("centerBegin", "centerEnd"):
+            self.write(STOCK)
+            result = self.run_apply("WS:omarchy.workspaces:" + side)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.ids("center"), ["omarchy.workspaces"])
+
     def test_a_widget_moves_whole_between_the_centre_sections(self):
         result = self.run_apply("CB:omarchy.indicators", "CB:omarchy.system-update")
         self.assertEqual(result.returncode, 0, result.stderr)

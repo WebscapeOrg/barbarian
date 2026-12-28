@@ -182,6 +182,8 @@ LANES = ("L", "CB", "C", "CE", "R") if split else ("L", "C", "R")
 KEYS = {"L": "left", "CB": "centerBegin", "C": "center", "CE": "centerEnd", "R": "right"}
 if not split:
     want = [({"CB": "C", "CE": "C"}.get(lane, lane), wid, hid) for lane, wid, hid in want]
+    if ws_place in ("centerBegin", "centerEnd"):
+        ws_place = "center"
 sections = {ln: layout.get(KEYS[ln], []) for ln in LANES}
 
 def manifest_id(manifest):

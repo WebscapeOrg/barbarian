@@ -31,10 +31,20 @@ class Themes(unittest.TestCase):
         script.write_text("#!/bin/sh\n" + body + "\n")
         script.chmod(0o755)
 
-    def invoke(self, *args):
+    def invoke(self, *args, **environment):
         return subprocess.run([HELPER, *args], text=True, capture_output=True,
                               env={"HOME": str(self.home), "OMARCHY_PATH": str(self.stock.parent),
-                                   "PATH": f"{self.commands}:{os.environ['PATH']}"})
+                                   "PATH": f"{self.commands}:{os.environ['PATH']}", **environment})
+
+    def test_bulk_removal_respects_the_current_theme_in_the_selected_state_directory(self):
+        state = self.home / "state"
+        active = state / "omarchy/current/theme.name"
+        active.parent.mkdir(parents=True)
+        active.write_text("oak\n")
+        (self.user / "oak").symlink_to(self.home / "missing")
+        result = self.invoke("remove-broken", XDG_STATE_HOME=str(state))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.user / "oak").is_symlink())
 
     def listing(self):
         result = self.invoke("list")

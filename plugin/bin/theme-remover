@@ -45,7 +45,8 @@ HIDDEN_FILE="$STATE_DIR/barbarian-hidden-themes"
 LOCK_FILE="$STATE_DIR/barbarian-themes.lock"
 PICKER_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/theme-selector"
 ROWS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/image-selector"
-ACTIVE_FILE="$HOME/.local/state/omarchy/current/theme.name"
+ACTIVE_FILE="$STATE_DIR/current/theme.name"
+[[ -f $ACTIVE_FILE ]] || ACTIVE_FILE="$HOME/.local/state/omarchy/current/theme.name"
 
 die() {
   printf '%s\n' "$*" >&2
