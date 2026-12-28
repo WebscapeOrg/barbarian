@@ -74,6 +74,29 @@ esac""")
 
 
 class LayoutCommands(PrivateDesktop):
+    def test_bad_launcher_does_not_hide_usable_app_choices(self):
+        applications = self.home / ".local/share/applications"
+        applications.mkdir()
+        for name, launch in (("Paper", "%U"), ("Paint", "paint %U")):
+            (applications / (name + ".desktop")).write_text(
+                f"[Desktop Entry]\nType=Application\nName={name}\nExec={launch}\n")
+        apps = json.loads(self.quick("apps"))
+        self.assertIn("paint", [app["launch"] for app in apps])
+        self.assertNotIn("", [app["launch"] for app in apps])
+        self.assertEqual(json.loads(self.quick("list"))["apps"], [])
+
+    def test_unassigned_shortcut_can_be_repaired_without_losing_the_app(self):
+        app = dict(name="paint", label="Paint", launch="paint", match="paint", hide_on_close=False)
+        (self.engine / "quick-apps.json").write_text(json.dumps({"apps": [app]}))
+        unassigned = json.loads(self.quick("list"))["apps"][0]
+        self.assertEqual(unassigned["key"], "")
+        self.assertEqual(unassigned["key_label"], "")
+        self.assertEqual(json.loads(self.quick("conflicts", ""))["label"], "")
+        self.quick("set", json.dumps(dict(app, operation="edit", key="SUPER + F7")))
+        saved = json.loads(self.quick("list"))["apps"][0]
+        self.assertEqual(saved["key_label"], "SUPER + F7")
+        self.assertFalse(saved["hide_on_close"])
+
     def test_record_swap_resize_and_reopen(self):
         self.layout("snapshot", "1", "--quiet")
         path = self.engine / "snapshots/ws1.json"

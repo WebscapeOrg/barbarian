@@ -122,6 +122,8 @@ def parse_key(spec):
 def key_label(spec):
     """How the panel shows a chord: the four-modifier mask reads as one key, HYPER."""
     mask, key = parse_key(spec)
+    if mask is None:
+        return ""
     if mask == HYPER:
         return "HYPER + " + key
     names = [n for n, bit in (("SUPER", 64), ("CTRL", 4), ("ALT", 8), ("SHIFT", 1)) if mask & bit]
@@ -513,6 +515,8 @@ def desktop_entry(path):
         return None
 
     launch = FIELD_CODES.sub("", " " + exec_line.replace("%%", "\0")).strip().replace("\0", "%")
+    if not launch:
+        return None
 
     web = re.match(r"omarchy-launch-webapp\s+['\"]?(\S+?)['\"]?(\s|$)", launch)
     if web:
@@ -574,7 +578,7 @@ def cmd_list():
         key = app.get("key", "")
         icon = app.get("icon") or icons.get(app.get("launch", "")) or icons.get(app.get("match", ""), "")
         fired = os.path.exists(os.path.join(FIRED_DIR, app["name"] + ".fired"))
-        apps.append(dict(app, icon=icon, key_label=key_label(key), conflict=conflict_for(key, binds), fired=fired))
+        apps.append(dict(app, icon=icon, key=key, key_label=key_label(key), conflict=conflict_for(key, binds), fired=fired))
     print(json.dumps({"apps": apps, "reserved": RESERVED, "reserved_keys": RESERVED_KEYS}))
 
 
