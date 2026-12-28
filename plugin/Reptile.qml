@@ -967,6 +967,28 @@ Panel {
   //    Qt.resolvedUrl() did not help either, and the engine caches the failure so even a corrected
   //    file keeps reporting it. Verified on the MacBook, 2026-09-06. Inline components in this file do
   //    work — PickRow below has since 2026-09-03.
+  component QuickButton: Button {
+    focusable: true
+    foreground: root.foreground
+    background: root.bar ? root.bar.background : Commons.Color.background
+    accent: root.accent
+    fontFamily: root.fontFamily
+    fontSize: Style.font.caption
+    Accessible.role: Accessible.Button
+  }
+
+  component QuickMenuAction: Text {
+    signal activated()
+    color: root.foreground
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: parent.activated()
+    }
+  }
+
   component QuickAppsTab: Column {
     id: qa
 
@@ -1586,28 +1608,14 @@ Panel {
             width: parent.width
             spacing: Style.space(16)
 
-            Text {
+            QuickMenuAction {
               text: "change shortcut"
-              color: qa.foreground
-              font.family: qa.fontFamily
-              font.pixelSize: Style.font.caption
-              MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: { qa.editRow(modelData); qa.startCapture() }
-              }
+              onActivated: { qa.editRow(modelData); qa.startCapture() }
             }
 
-            Text {
+            QuickMenuAction {
               text: "remove"
-              color: qa.foreground
-              font.family: qa.fontFamily
-              font.pixelSize: Style.font.caption
-              MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: qa.remove(modelData.name)
-              }
+              onActivated: qa.remove(modelData.name)
             }
 
             Text {
@@ -1731,7 +1739,7 @@ Panel {
             Accessible.labelFor: shortcutButton
           }
 
-          Button {
+          QuickButton {
             id: shortcutButton
             width: Math.max(Style.space(100), Math.min(Style.space(230),
               parent.width - shortcutLabel.width - manualButton.width - parent.spacing * 2))
@@ -1740,12 +1748,7 @@ Panel {
             iconText: "󰌌"
             bordered: true
             selected: qa.capturing
-            focusable: true
             foreground: qa.draft.key && !qa.capturing ? qa.foreground : qa.muted
-            background: root.bar ? root.bar.background : Commons.Color.background
-            accent: qa.accent
-            fontFamily: qa.fontFamily
-            fontSize: Style.font.caption
             iconSize: Style.font.iconSmall
             Accessible.role: Accessible.HotkeyField
             Accessible.name: "Shortcut"
@@ -1753,19 +1756,13 @@ Panel {
             onClicked: qa.startCapture()
           }
 
-          Button {
+          QuickButton {
             id: manualButton
             text: qa.keyListing ? "Record instead" : "Enter manually"
             tooltipText: qa.keyListing ? "Press the shortcut instead."
                                        : "Use this when pressing the shortcut opens something else."
             bordered: true
-            focusable: true
             foreground: qa.muted
-            background: root.bar ? root.bar.background : Commons.Color.background
-            accent: qa.accent
-            fontFamily: qa.fontFamily
-            fontSize: Style.font.caption
-            Accessible.role: Accessible.Button
             Accessible.name: text
             Accessible.description: qa.keyListing
               ? "Capture a shortcut by pressing it."
@@ -1782,33 +1779,22 @@ Panel {
             height: 1
           }
 
-          Button {
+          QuickButton {
             id: cancelButton
             text: "Cancel"
             bordered: true
-            focusable: true
             foreground: qa.muted
-            background: root.bar ? root.bar.background : Commons.Color.background
-            accent: qa.accent
-            fontFamily: qa.fontFamily
             fontSize: Style.font.body
-            Accessible.role: Accessible.Button
             Accessible.name: "Cancel adding app"
             onClicked: qa.reset()
           }
 
-          Button {
+          QuickButton {
             id: saveButton
             text: qa.busy ? "Saving…" : "Save app"
             selected: true
-            focusable: true
             enabled: qa.chosen && qa.shortcutComplete && !qa.isReserved(qa.draft.key) && !qa.busy && !listProc.running
-            foreground: qa.foreground
-            background: root.bar ? root.bar.background : Commons.Color.background
-            accent: qa.accent
-            fontFamily: qa.fontFamily
             fontSize: Style.font.body
-            Accessible.role: Accessible.Button
             Accessible.name: qa.busy ? "Saving app" : "Save app"
             onClicked: qa.save()
           }
@@ -1823,17 +1809,10 @@ Panel {
 
           Repeater {
             model: ["SUPER", "CTRL", "ALT", "SHIFT", "HYPER"]
-            delegate: Button {
+            delegate: QuickButton {
               text: modelData
               bordered: true
               selected: qa.manualModifierSelected(modelData)
-              focusable: true
-              foreground: qa.foreground
-              background: root.bar ? root.bar.background : Commons.Color.background
-              accent: qa.accent
-              fontFamily: qa.fontFamily
-              fontSize: Style.font.caption
-              Accessible.role: Accessible.Button
               Accessible.name: modelData + " modifier"
               Accessible.description: selected ? "Selected. Press to remove." : "Press to add."
               onClicked: qa.toggleManualModifier(modelData)
@@ -1867,6 +1846,35 @@ Panel {
       }
     }
 
+  }
+
+  component WindowLabel: Text {
+    width: parent.width
+    horizontalAlignment: Text.AlignHCenter
+    textFormat: Text.PlainText
+    elide: Text.ElideRight
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+    color: root.foreground
+  }
+
+  component RemoveMark: Text {
+    id: mark
+    readonly property real hitMargin: Style.space(8)
+    anchors.right: parent.right
+    anchors.top: parent.top
+    anchors.margins: Style.space(6)
+    text: root.iconX
+    textFormat: Text.PlainText
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+    color: root.foreground
+
+    function hit(area, x, y) {
+      var p = mark.mapFromItem(area, x, y)
+      var margin = mark.hitMargin
+      return p.x > -margin && p.x < mark.width + margin && p.y > -margin && p.y < mark.height + margin
+    }
   }
 
   component PickRow: Item {
@@ -2250,44 +2258,25 @@ Panel {
                     width: parent.width - Style.space(16)
                     spacing: Style.space(2)
 
-                    Text {
-                      width: parent.width
-                      horizontalAlignment: Text.AlignHCenter
+                    WindowLabel {
                       text: cell.modelData.label
-                      textFormat: Text.PlainText
-                      elide: Text.ElideRight
-                      font.family: root.fontFamily
                       font.pixelSize: Style.font.body
                       font.bold: true
-                      color: root.foreground
                       // Faded = recorded here but not open on the desk right now.
                       opacity: cell.modelData.open ? 1 : 0.4
                     }
 
-                    Text {
-                      width: parent.width
+                    WindowLabel {
                       visible: cell.modelData.title !== "" && card.height > Style.space(56)
-                      horizontalAlignment: Text.AlignHCenter
                       text: cell.modelData.title
-                      textFormat: Text.PlainText
-                      elide: Text.ElideRight
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      color: root.foreground
                       opacity: cell.modelData.open ? 0.5 : 0.25
                     }
 
-                    Text {
-                      width: parent.width
+                    WindowLabel {
                       visible: !cell.modelData.open
-                      horizontalAlignment: Text.AlignHCenter
                       text: cell.modelData.launchable ? "not open — opens on restore"
                                             : cell.modelData.offer ? "not open — restore offers to run " + cell.modelData.offer
                                             : "not open — restore keeps its place"
-                      textFormat: Text.PlainText
-                      elide: Text.ElideRight
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
                       color: root.muted
                     }
 
@@ -2324,16 +2313,8 @@ Panel {
                   // × in the corner takes the window out of the recording (it stays open
                   // until the desk is next put back). Clicked through the drag area's hit
                   // test below, as Barbarian's eye is.
-                  Text {
+                  RemoveMark {
                     id: cross
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: Style.space(6)
-                    text: root.iconX
-                    textFormat: Text.PlainText
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    color: root.foreground
                     opacity: dragArea.containsMouse ? 0.7 : 0.3
                   }
                 }
@@ -2350,10 +2331,7 @@ Panel {
 
                   onClicked: function(mouse) {
                     if (root.adding) { root.addAnchor = cell.index; return }
-                    var p = dragArea.mapToItem(cross, mouse.x, mouse.y)
-                    if (p.x > -Style.space(8) && p.x < cross.width + Style.space(8)
-                        && p.y > -Style.space(8) && p.y < cross.height + Style.space(8))
-                      root.removeAt(cell.index)
+                    if (cross.hit(dragArea, mouse.x, mouse.y)) root.removeAt(cell.index)
                   }
                   onReleased: {
                     // Dropped on another block? Swap the two. Either way the card snaps home;
@@ -2479,41 +2457,20 @@ Panel {
                   anchors.topMargin: Style.space(8)
                   width: parent.width - Style.space(28)
                   spacing: Style.space(2)
-                  Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
+                  WindowLabel {
                     text: floater.modelData.label
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
                     font.bold: true
-                    color: root.foreground
                   }
-                  Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
+                  WindowLabel {
                     visible: !floater.modelData.open
                     text: floater.modelData.launchable ? "floating — opens on restore"
                                                        : "floating — restore keeps its place"
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
                     color: root.muted
                   }
                 }
 
-                Text {
+                RemoveMark {
                   id: floatCross
-                  anchors.right: parent.right
-                  anchors.top: parent.top
-                  anchors.margins: Style.space(6)
-                  text: root.iconX
-                  textFormat: Text.PlainText
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  color: root.foreground
                   opacity: floatArea.containsMouse ? 0.7 : 0.3
                 }
 
@@ -2523,10 +2480,7 @@ Panel {
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
                   onClicked: function(mouse) {
-                    var p = floatArea.mapToItem(floatCross, mouse.x, mouse.y)
-                    if (p.x > -Style.space(8) && p.x < floatCross.width + Style.space(8)
-                        && p.y > -Style.space(8) && p.y < floatCross.height + Style.space(8))
-                      root.unfloatAt(floater.index)
+                    if (floatCross.hit(floatArea, mouse.x, mouse.y)) root.unfloatAt(floater.index)
                   }
                 }
 

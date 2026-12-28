@@ -21,6 +21,7 @@ Item {
     {x: 0.5, y: 0, w: 0.5, h: 1, label: "Notes", title: "", open: true, share: 0.5, block: [0.52,0,0.48,1]}
   ]
   property var splits: [{i: 1, axis: "v", cx: 0, cy: 0, cw: 1, ch: 1, pos: 0.5}]
+  property var floats: [{x: 0.65, y: 0.5, w: 0.3, h: 0.4, label: "Viewer", open: true}]
   property var edits: []
   function edit(args) { edits = edits.concat([args]) }
   BOARD_ACTIONS
@@ -49,6 +50,21 @@ Item {
       root.adding = null
       root.addAnchor = -1
       root.edits = []
+    }
+    function test_remove_marks_and_placement_priority() {
+      mouseClick(board, 256, 12)
+      compare(root.edits, [])
+      mouseClick(board, 272, 12)
+      mouseClick(board, 554, 162)
+      compare(root.edits, [["remove","0"], ["unfloat","0"]])
+      root.adding = {klass: "writer", title: ""}
+      mouseClick(board, 272, 12)
+      compare(root.addAnchor, 0)
+      compare(root.edits.length, 2)
+    }
+    function test_drag_to_swap() {
+      mouseDrag(board, 110, 75, 320, 0)
+      compare(root.edits, [["swap","0","1"]])
     }
     function test_placement() {
       for (let side of ["→ right", "↓ below"]) {
