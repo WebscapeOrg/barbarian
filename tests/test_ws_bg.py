@@ -586,6 +586,14 @@ esac""")
         self.assertTrue((self.pins / "ws2.jpg").is_file())
         self.assertTrue((self.pins / "ws9.jpg").is_file())
 
+    def test_restore_preserves_the_hidden_list_on_a_read_error(self):
+        hidden = self.pins / "hidden-images"
+        hidden.write_text("1-a.jpg\n2-b.jpg\n")
+        self.stub("grep", "exit 2")
+        result = subprocess.run([RESTORE, self.theme_bg / "1-a.jpg"], env=self.env(), capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.hidden(), ["1-a.jpg", "2-b.jpg"])
+
     def test_restore_unhides_and_pins_the_desks_again(self):
         self.pin(2, self.theme_bg / "2-b.jpg")
         self.run_script(REMOVE, self.theme_bg / "2-b.jpg")

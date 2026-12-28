@@ -453,6 +453,19 @@ class Pass(unittest.TestCase):
         index = (self.m.BACKGROUNDS / "auto-index").read_text()
         self.assertEqual([line for line in index.splitlines() if not line.startswith("#")], ["1 2", "2 1"])
 
+    def test_repaint_failure_reports_the_confirmed_order_and_a_warning(self):
+        desks = StandInHyprland(False)
+        self.m.BACKGROUNDS.mkdir()
+        painter = self.m.BACKGROUNDS / "per-workspace-wallpaper.sh"
+        painter.write_text("#!/bin/sh\nexit 1\n")
+        painter.chmod(0o755)
+        with self.assertRaisesRegex(self.m.Failure, "wallpaper"):
+            self.renumber(desks, "2,1,3,4,5,6", True)
+        self.assert_order(desks, [2,1,3,4,5,6])
+        report = self.m.report_order.call_args.args[0]
+        self.assertEqual((report[1], report[2]), (2,1))
+        self.assertIn("wallpaper", report["message"])
+
     def test_disconnected_screen_cannot_turn_a_placeholder_into_a_desk(self):
         desks = StandInHyprland(False)
         with mock.patch.object(self.m, "hyprctl", desks.hyprctl), \

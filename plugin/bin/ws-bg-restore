@@ -24,8 +24,19 @@ IMG="$(realpath -s -- "$IMG")"
 case "$(realpath -- "${IMG%/*}")" in
   "$THEMEBG")
     if [ -f "$HIDDEN" ]; then
-      grep -vxF -- "${IMG##*/}" "$HIDDEN" > "$HIDDEN.tmp" || true
-      if [ -s "$HIDDEN.tmp" ]; then mv -f -- "$HIDDEN.tmp" "$HIDDEN"; else rm -f -- "$HIDDEN.tmp" "$HIDDEN"; fi
+      kept=$(grep -vxF -- "${IMG##*/}" "$HIDDEN") || [[ $? == 1 ]] || {
+        echo "ws-bg-restore: could not read hidden images" >&2
+        exit 1
+      }
+      if [[ -n $kept ]]; then
+        temporary=$(mktemp "$HIDDEN.XXXXXX")
+        trap 'rm -f -- "$temporary"' EXIT
+        printf '%s\n' "$kept" > "$temporary"
+        mv -fT -- "$temporary" "$HIDDEN"
+        trap - EXIT
+      else
+        rm -f -- "$HIDDEN"
+      fi
     fi
     ;;
   "$USERBG")

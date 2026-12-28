@@ -806,7 +806,10 @@ def rearrange(result):
         make_desks(adds, monitor, returning)
         engine = BACKGROUNDS / "per-workspace-wallpaper.sh"
         if os.access(engine, os.X_OK):
-            subprocess.run([str(engine), "apply"], capture_output=True)
+            paint = subprocess.run([str(engine), "apply"], capture_output=True)
+            if paint.returncode:
+                warning = "The desks moved, but their wallpaper could not be displayed."
+                result["message"] = (result.get("message", "") + " " + warning).strip()
     finally:
         set_autoreload_paused(paused)
 
