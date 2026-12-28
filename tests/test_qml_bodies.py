@@ -561,7 +561,7 @@ class PanelActions(unittest.TestCase):
         """, "onExited: function(status)")
 
     def test_panel_reads_real_hook_eligibility_and_previews_each_screens_numbers(self):
-        self.exercise("Panel.qml", "readRows loadRows displayName fillWorkspaces syncDeskSlots "
+        self.exercise("Panel.qml", "readRows loadRows displayName fillWorkspaces syncDeskSlots deskPlan "
                       "spareDeskNumbers addDesk moveDesk renumberDesks", """
           const fs = require("node:fs"), child = require("node:child_process")
           const home = fs.mkdtempSync(require("node:os").tmpdir() + "/desks-")
@@ -614,6 +614,30 @@ class PanelActions(unittest.TestCase):
           assert.deepEqual(deskSlots, [11,1,2,3,4,5,6,12,13,14])
           renumberDesks()
           assert.equal(new Set(pendingOrder[2].split(",")).size, 10)
+          assert.deepEqual(pendingOrder.slice(3,5), ["--slots", deskSlots.join(",")])
+        """)
+
+    def test_deleting_a_desk_cannot_invalidate_the_preview_or_empty_a_screen(self):
+        self.exercise("Panel.qml", "mergeTargetFor deleteDesk syncDeskSlots deskPlan canDeleteDesk", """
+          const baseSlots = [1,2,11,12,13,14,15,16,17,18,19,20], liveIds = baseSlots
+          const deskScreens = Object.fromEntries(baseSlots.map(number => [number, number < 10 ? "A" : "B"]))
+          const screenSpares = {A:[3,4,5,6,7,8,9,10], B:[]}, deskLimit = 10
+          const rows = [1,11,2,12,13,14,15,16,17,18,19,20,21].map(num => ({num, fresh:num===21, windows:1}))
+          const lmW = {get: index => rows[index], setProperty: (index,key,value) => rows[index][key] = value,
+            remove: index => rows.splice(index,1), get count() {return rows.length}}
+          let canEditDesks = true, canAddDesk, deskSlots, realDesks, deskMerges = {}, curLane = "L"
+          const change = (_, mutate) => mutate(), keyCatcher = {Accessible:{announce(){}}}, Accessible = {}
+          assert.ok(syncDeskSlots())
+          deleteDesk(0)
+          assert.deepEqual(deskMerges, {})
+          assert.equal(rows[1].windows, 1)
+          assert.equal(deskSlots.length, rows.length)
+          deleteDesk(2)
+          assert.deepEqual(deskMerges, {2:11})
+          assert.equal(rows[1].windows, 2)
+          deleteDesk(0)
+          assert.deepEqual(deskMerges, {2:11})
+          assert.equal(deskSlots.length, rows.length)
         """)
 
     def test_reopening_during_a_bar_save_waits_and_late_reads_are_discarded(self):

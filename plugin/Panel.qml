@@ -686,12 +686,12 @@ Panel {
                    note: notYet || (hasSnap ? "" : "no recording"),
                    enabled: hasSnap && !fresh, act: function() { wsRestore(n) } })
     if (canEditDesks) {
-      var deletable = fresh || realDesks > 1
+      var deletable = canDeleteDesk(i)
       choices.push({ glyph: "\u2190", label: "Move left", enabled: i > 0,
                      act: function() { moveDesk(i, i - 1) } })
       choices.push({ glyph: "\u2192", label: "Move right", enabled: i + 1 < lmW.count,
                      act: function() { moveDesk(i, i + 1) } })
-      choices.push({ glyph: iconTrash, label: "Delete workspace", note: deletable ? "" : "the only one",
+      choices.push({ glyph: iconTrash, label: "Delete workspace", note: deletable ? "" : "required for this order",
                      enabled: deletable, act: function() { requestDeleteDesk(i) } })
     }
     openMenu(name, choices, chipItem)
@@ -911,7 +911,7 @@ Panel {
   function requestDeleteDesk(i) {
     if (!canEditDesks || i < 0 || i >= lmW.count) return
     if (lmW.get(i).fresh) { removeFreshDesk(i); return }
-    if (realDesks < 2) return
+    if (!canDeleteDesk(i)) return
     var d = lmW.get(i), into = lmW.get(mergeTargetFor(i))
     var num = d.num
     var where = "\u201C" + into.name + "\u201D"
@@ -923,7 +923,7 @@ Panel {
   }
 
   function deleteDesk(i) {
-    if (!canEditDesks || i < 0 || i >= lmW.count || lmW.get(i).fresh || realDesks < 2) return
+    if (!canEditDesks || !canDeleteDesk(i) || lmW.get(i).fresh) return
     var d = lmW.get(i), t = mergeTargetFor(i)
     var num = d.num, name = d.name, windows = d.windows
     var intoNum = lmW.get(t).num, intoWindows = lmW.get(t).windows
@@ -959,15 +959,22 @@ Panel {
     return out
   }
 
-  function syncDeskSlots() {
+  function canDeleteDesk(index) {
+    if (index < 0 || index >= lmW.count) return false
+    return lmW.get(index).fresh || (realDesks > 1 && deskPlan(index) !== null)
+  }
+
+  function deskPlan(skip) {
     var main = "", fresh = [], screens = []
     for (var i = 0; i < lmW.count; i++) {
+      if (i === skip) continue
       var row = lmW.get(i)
       var screen = deskScreens[row.num] || ""
-      if (row.fresh) fresh.push(i)
+      if (row.fresh) fresh.push(screens.length)
       else if (!main) main = screen
       screens.push(screen)
     }
+    if (skip >= 0 && !screens.includes(deskScreens[lmW.get(skip).num] || "")) return null
     var available = main ? screenSpares[main] : spareDeskNumbers()
     var held = new Map()
     for (var n of baseSlots) {
@@ -977,17 +984,23 @@ Panel {
     }
     var freed = main ? held.get(main).length - screens.filter(s => s === main).length : 0
     var needed = Math.max(0, fresh.length - freed)
-    if (needed > available.length) return false
+    if (needed > available.length) return null
     var placeholder = Math.ceil(Math.max(0, ...liveIds) / deskLimit) * deskLimit
-    for (var j = 0; j < fresh.length; j++) {
-      lmW.setProperty(fresh[j], "num", main ? placeholder + j + 1 : available[j])
-      screens[fresh[j]] = main
-    }
+    for (var index of fresh) screens[index] = main
     if (needed) held.get(main).push(...available.slice(0, needed))
     for (var numbers of held.values()) numbers.sort((a, b) => a - b)
-    deskSlots = screens.map(s => held.get(s).shift())
-    realDesks = lmW.count - fresh.length
-    canAddDesk = canEditDesks && realDesks > 0 && fresh.length < freed + available.length
+    return { slots: screens.map(screen => held.get(screen).shift()), fresh,
+             placeholders: fresh.map((row, index) => main ? placeholder + index + 1 : available[index]),
+             hasRoom: fresh.length < freed + available.length }
+  }
+
+  function syncDeskSlots() {
+    var plan = deskPlan(-1)
+    if (!plan) return false
+    plan.fresh.forEach((row, index) => lmW.setProperty(row, "num", plan.placeholders[index]))
+    deskSlots = plan.slots
+    realDesks = lmW.count - plan.fresh.length
+    canAddDesk = canEditDesks && realDesks > 0 && plan.hasRoom
     return true
   }
 
@@ -1426,7 +1439,7 @@ Panel {
     var argv = [renumberScript, "--order"]
     var order = []
     for (var i = 0; i < lmW.count; i++) order.push(lmW.get(i).num)
-    argv.push(order.join(","))
+    argv.push(order.join(","), "--slots", deskSlots.join(","))
     for (var k in deskMerges) argv.push("--delete", k + ":" + deskMerges[k])
     for (var j = 0; j < lmW.count; j++)
       if (lmW.get(j).fresh) argv.push("--add", lmW.get(j).num + ":" + lmW.get(j).rawName)
@@ -2608,8 +2621,8 @@ Panel {
           anchors.rightMargin: Style.space(2)
           anchors.verticalCenter: parent.verticalCenter
           iconText: root.iconTrash
-          readonly property bool deletable: wrow.model.fresh || root.realDesks > 1
-          tooltipText: deletable ? "Delete workspace" : "The only workspace cannot be deleted"
+          readonly property bool deletable: root.canDeleteDesk(wrow.index)
+          tooltipText: deletable ? "Delete workspace" : "This workspace is needed for the current order"
           foreground: Qt.darker(root.foreground, 1.8)
           hoverColor: root.urgent
           fontFamily: root.fontFamily

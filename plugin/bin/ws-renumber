@@ -574,7 +574,7 @@ def renumber_recordings(moves, before):
     return changes
 
 
-def renumber_auto_index(new_of, moves, deletes):
+def renumber_auto_index(new_of, moves, deletes, adds=()):
     """Desk N's Auto wallpaper is the theme's Nth image unless this file says otherwise, so a desk
     that moves carries its image number with it and an Auto desk keeps its picture."""
     if not BACKGROUNDS.is_dir() or not (moves or deletes):
@@ -586,13 +586,16 @@ def renumber_auto_index(new_of, moves, deletes):
             parts = line.split()
             if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
                 index[int(parts[0])] = int(parts[1])
+    sources = {old: new for old, new in new_of.items() if new not in adds}
+    spare = sorted(set(new_of.values()) - sources.keys())
+    sources.update(zip(spare, sorted(adds)))
     changed = {}
-    for old, new in new_of.items():
+    for old, new in sources.items():
         image = index.get(old, old)
         if image != new:
             changed[new] = image
     for n, image in index.items():
-        if n not in new_of and n not in deletes:
+        if n not in sources and n not in deletes:
             changed.setdefault(n, image)
     text = "".join(f"{n} {image}\n" for n, image in sorted(changed.items()))
     if not text:
@@ -730,6 +733,7 @@ def move_desks(moves, merges, names, focused, errors_before):
 def rearrange(result):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--order", required=True)
+    parser.add_argument("--slots")
     parser.add_argument("--delete", action="append", default=[])
     parser.add_argument("--add", action="append", default=[])
     parser.add_argument("--dry-run", action="store_true")
@@ -737,6 +741,8 @@ def rearrange(result):
 
     workspaces = {w["id"]: w for w in query("workspaces")}
     order, merges, new_of, moves, deletes, adds = parse_plan(args.order, args.delete, args.add, screens_of(workspaces))
+    if args.slots is not None and args.slots != ",".join(str(new_of[number]) for number in order):
+        raise Failure("Workspace numbering changed. Reopen the panel and check the order.")
     refuse_a_screen_without_desks(merges, order, workspaces)
     if args.dry_run:
         for line in hook_args(moves, deletes, adds):
@@ -769,7 +775,7 @@ def rearrange(result):
         if version and not valid_recording(path, version[1]):
             raise Failure(f"Could not read recording {path.name}.")
     changes = renumber_pins(moves, deletes, adds)
-    changes.update(renumber_auto_index(new_of, moves, deletes))
+    changes.update(renumber_auto_index(new_of, moves, deletes, adds))
     changes.update(renumber_layouts(moves, deletes, adds))
     changes.update(renumber_desks_of_unplugged_screens(moves, deletes))
 

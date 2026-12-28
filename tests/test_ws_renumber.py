@@ -443,6 +443,25 @@ class Pass(unittest.TestCase):
         self.assertEqual(desks.persistent, {7, 8})
         self.assertEqual(desks.names[7], "Garden")
 
+    def test_a_new_desks_auto_image_uses_a_real_slot_after_a_swap(self):
+        desks = StandInHyprland(False, on_b=(11,))
+        self.tmp.joinpath("screens").mkdir()
+        self.tmp.joinpath("screens/monitor-workspaces").touch()
+        self.m.BACKGROUNDS.mkdir()
+        self.renumber(desks, "2,1,3,4,5,6,11,21", True, add=["21:Garden"])
+        self.assertEqual(desks.names[7], "Garden")
+        index = (self.m.BACKGROUNDS / "auto-index").read_text()
+        self.assertEqual([line for line in index.splitlines() if not line.startswith("#")], ["1 2", "2 1"])
+
+    def test_disconnected_screen_cannot_turn_a_placeholder_into_a_desk(self):
+        desks = StandInHyprland(False)
+        with mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "1,2,3,4,5,6,11,21",
+                                              "--add", "21:Garden", "--slots", "1,2,3,4,5,6,11,7"]), \
+             self.assertRaisesRegex(self.m.Failure, "numbering changed"):
+            self.m.main()
+        self.assertEqual(desks.reloads, 0)
+
     def test_a_sample_hook_cannot_authorise_a_persistent_move(self):
         desks = StandInHyprland(False)
         folder = self.m.HOOKS / (self.m.HOOK_NAME + ".d")
