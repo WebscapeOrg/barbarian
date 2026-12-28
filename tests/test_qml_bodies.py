@@ -100,6 +100,25 @@ def balanced(clean, open_index):
     return -1
 
 
+def enclosing_brace(clean, index):
+    """Index of the brace opening the block around index, or -1."""
+    depth = 0
+    for k in range(index - 1, -1, -1):
+        if clean[k] == "}":
+            depth += 1
+        elif clean[k] == "{":
+            if depth == 0:
+                return k
+            depth -= 1
+    return -1
+
+
+def own_bindings(text, clean, open_index, name):
+    """The expressions bound to name in the block itself, not in the blocks inside it."""
+    found = re.compile(r"^ *%s: (.*)$" % name, re.M).finditer(text, open_index, balanced(clean, open_index))
+    return [m[1] for m in found if enclosing_brace(clean, m.start()) == open_index]
+
+
 def scan_source(text):
     """(functions, declared names) for a QML file: every named function with its body, and
     every id, property, function and import name the file declares."""
@@ -329,7 +348,7 @@ class PanelActions(unittest.TestCase):
                   let readProc = {}, editProc = {}, deskWrite = null, reloadPending = false, renumbering = false
                   let tool = "layout", loadError = "", saveError = "", dirtyList = [], featureEnabled = () => true
                   let busy = false, picking = false, Qt = {callLater: action => action()}
-                  let board = JSON.stringify(model)
+                  let board = JSON.stringify(model), tab = 0
                   let shown = () => %s
                   let write = () => { %s }
                   write()
@@ -348,8 +367,24 @@ class PanelActions(unittest.TestCase):
 
     def error_shown(self, name):
         source = (ROOT / "plugin" / name).read_text()
-        shown = re.search(r"^ *text: (.*)$", source[source.index("id: errText"):], re.M)
-        return shown[1].replace("root.", "")
+        clean = blank_strings_and_comments(source)
+        conditions, position = [], source.index("id: errText")
+        while (position := enclosing_brace(clean, position)) >= 0:
+            conditions += own_bindings(source, clean, position, "visible")
+        text, = own_bindings(source, clean, enclosing_brace(clean, source.index("id: errText")), "text")
+        shown = f"(errText => {' && '.join(conditions)} ? errText.text : '')({{text: {text}}})"
+        return shown.replace("root.", "")
+
+    def test_a_failed_save_is_shown_on_every_tab(self):
+        self.exercise("Reptile.qml", "editFinished", """
+          let deskWrite, reloadPending = false, loadError = "", saveError = "", tab = 0
+          for (tab of [0, 1, 2]) {
+            saveError = ""
+            deskWrite = {kind: "edit", desk: 2}
+            editFinished(1, "", "No space")
+            assert.equal(%s, "No space", "tab " + tab)
+          }
+        """ % self.error_shown("Reptile.qml"))
 
     def test_a_failed_save_is_shown_until_the_panel_that_showed_it_closes(self):
         self.exercise("Reptile.qml", "", """

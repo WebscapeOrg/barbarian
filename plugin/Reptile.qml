@@ -2144,6 +2144,24 @@ Panel {
 
         Item { width: 1; height: Style.space(8) }
 
+        Item {
+          width: parent.width
+          height: errText.text !== "" ? errText.implicitHeight + Style.space(6) : 0
+          visible: errText.text !== ""
+
+          Text {
+            id: errText
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width
+            text: root.loadError || root.saveError
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            color: bar ? bar.urgent : Commons.Color.urgent
+          }
+        }
+
         // ⚠️ Everything from here to the close of this Column is the DESKS tab. It was wrapped
         // rather than moved into a file of its own: the board reads a dozen properties off the
         // panel root, and a move would have turned a tab into a rewrite.
@@ -2185,24 +2203,6 @@ Panel {
           Item { width: 1; height: Style.space(8) }
 
           PanelSeparator { width: parent.width; foreground: root.accent; strength: 0.18 }
-
-          Item {
-            width: parent.width
-            height: errText.text !== "" ? errText.implicitHeight + Style.space(6) : 0
-            visible: errText.text !== ""
-
-            Text {
-              id: errText
-              anchors.verticalCenter: parent.verticalCenter
-              width: parent.width
-              text: root.loadError || root.saveError
-              textFormat: Text.PlainText
-              wrapMode: Text.Wrap
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              color: bar ? bar.urgent : Commons.Color.urgent
-            }
-          }
 
           Item { width: 1; height: Style.space(6) }
 
