@@ -101,19 +101,20 @@ repair_pin() { # <pin file> <theme name>
 
 repair_hidden_images() {
   local theme="$1" file="$2" name stem base extension original temporary replaced=""
+  local customized="$HOME/.config/omarchy/themes/$theme/backgrounds"
+  local shipped="${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds"
   [ -f "$file" ] || return 0
   original="$(cat -- "$file")" || return 1
   [ -n "$original" ] || return 0
   while IFS= read -r name || [ -n "$name" ]; do
     [ -n "$name" ] || continue
-    if [[ "$theme" == "$(cat "$STATE/theme.name")" && -f "$STATE/theme/backgrounds/$name" ]]; then
+    if [[ -f "$customized/$name" || -f "$shipped/$name" ||
+          ( "$theme" == "$(cat "$STATE/theme.name")" && -f "$STATE/theme/backgrounds/$name" ) ]]; then
       replaced+="$name"$'\n'
       continue
     fi
     stem="${name%.*}"
-    for base in "$HOME/.config/omarchy/themes/$theme/backgrounds" \
-                "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds"; do
-      [ -f "$base/$name" ] && continue
+    for base in "$customized" "$shipped"; do
       for extension in webp jpg jpeg png; do
         if [ -f "$base/$stem.$extension" ]; then
           name="$stem.$extension"

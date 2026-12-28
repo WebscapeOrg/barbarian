@@ -786,6 +786,23 @@ class Omarchy45Repair(WallpaperFiles):
         self.run_engine(2)
         self.assertEqual(self.paint(), "3-c.jpg")
 
+    def test_a_hidden_image_that_is_still_there_keeps_its_name(self):
+        pins = self.wsbg / "pine"
+        pins.mkdir()
+        hidden = pins / "hidden-images"
+        customized = self.home / ".config/omarchy/themes/pine/backgrounds"
+        shipped = self.themes / "pine/backgrounds"
+        for name, where, others in (("customized", customized, shipped), ("shipped", shipped, customized)):
+            with self.subTest(hidden_image=name):
+                for folder in (customized, shipped):
+                    shutil.rmtree(folder, ignore_errors=True)
+                    folder.mkdir(parents=True)
+                draw(where / "1-a.jpg")
+                draw(others / "1-a.webp")
+                hidden.write_text("1-a.jpg\n")
+                self.run_engine(1)
+                self.assertEqual(hidden.read_text(), "1-a.jpg\n")
+
     def test_ws_bg_pick_never_pins_through_the_generated_directory(self):
         draw(self.shipped / "3-c.jpg")
         result = subprocess.run([str(ROOT / "plugin/bin/ws-bg-pick"), "3",
