@@ -329,6 +329,47 @@ class PanelActions(unittest.TestCase):
         """, "onOpenedChanged:")
 
 
+    def test_initial_tile_and_chip_positions_do_not_animate_during_population(self):
+        source = (ROOT / "plugin/Panel.qml").read_text()
+        for item, row, drag in (("tile", "irow", "iconDrag"), ("chip", "drow", "deskDrag")):
+            with self.subTest(item=item), tempfile.TemporaryDirectory() as directory:
+                start = source.index("Component.onCompleted:", source.index("id: " + item + "\n"))
+                behavior = source.index("Behavior on x {", start)
+                end = balanced(blank_strings_and_comments(source), source.index("{", behavior)) + 1
+                (Path(directory) / "tst_initial.qml").write_text("""
+                    import QtQuick
+                    import QtTest
+                    Item {
+                      Component {
+                        id: factory
+                        Rectangle {
+                          id: %s
+                          property bool ready: false
+                          property int index: 0
+                          property int destination: 0
+                          property var %s: ({isLifted: () => false})
+                          property var %s: ({motionDuration: 160})
+                          function takeRename() {}
+                          x: destination
+                          %s
+                        }
+                      }
+                      TestCase {
+                        name: "Initial"
+                        function test_fill() {
+                          var entry = createTemporaryObject(factory, parent)
+                          entry.destination = 200
+                          compare(entry.x, 200)
+                          tryCompare(entry, "ready", true)
+                        }
+                      }
+                    }""" % (item, row, drag, source[start:end]))
+                result = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", directory, "-o", "-,txt"],
+                                        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("3 passed", result.stdout)
+
     def test_theme_grid_keys(self):
         source = (ROOT / "plugin/ThemeGrid.qml").read_text()
         grid = source[source.index("Item {"):].replace("id: view", "id: view; anchors.fill: parent", 1)

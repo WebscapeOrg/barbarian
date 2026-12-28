@@ -2002,7 +2002,7 @@ Panel {
       height: root.tileHeight
       opacity: irow.isLifted(index) ? 0 : 1
       highlighted: root.curLane === irow.lane && root.cursor === index
-      Component.onCompleted: ready = true
+      Component.onCompleted: Qt.callLater(function() { if (tile) tile.ready = true })
 
       Behavior on x {
         enabled: tile.ready && !irow.isLifted(tile.index)
@@ -2164,7 +2164,11 @@ Panel {
         : (root.curLane === "W" && root.cursor === index) || drow.hoveredIndex === index
           ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.10)
           : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
-      Component.onCompleted: { ready = true; Qt.callLater(function() { if (chip) chip.takeRename() }) }
+      Component.onCompleted: Qt.callLater(function() {
+        if (!chip) return
+        chip.ready = true
+        chip.takeRename()
+      })
 
       Behavior on color { ColorAnimation { duration: 80 } }
       Behavior on x {
