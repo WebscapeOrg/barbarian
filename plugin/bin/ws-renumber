@@ -88,7 +88,8 @@ SCREENS = Path(os.environ.get("WS_RENUMBER_SCREENS") or HOME / ".local/state/oma
 SNAPSHOTS = Path(os.environ.get("WS_LAYOUT_SNAPS") or HOME / ".config/omarchy/workspace-layout/snapshots")
 NUMBERS_PER_SCREEN = 10
 INSTANCE = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-SESSION = Path(os.environ["XDG_RUNTIME_DIR"]) / "hypr" / INSTANCE if INSTANCE else None
+RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR")
+SESSION = Path(RUNTIME_DIR) / "hypr" / INSTANCE if INSTANCE and RUNTIME_DIR else None
 HOOKS = Path(os.environ.get("WS_RENUMBER_HOOKS") or HOME / ".config/omarchy/hooks")
 HOOK_NAME = "workspaces-renumbered"
 LOG = HOME / ".local/state/omarchy/barbarian-renumber.log"
@@ -672,6 +673,8 @@ def report_order(mapping):
 
 
 def main():
+    if INSTANCE and not RUNTIME_DIR:
+        raise Failure("Cannot read the desktop session without XDG_RUNTIME_DIR.")
     if sys.argv[1:] == ["--panel"]:
         print(json.dumps(panel_info({w["id"]: w for w in json.load(sys.stdin)})))
         return

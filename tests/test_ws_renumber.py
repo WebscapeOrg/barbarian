@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import socket
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,6 +43,14 @@ class Plan(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.m = load(self.tmp)
+
+    def test_a_session_without_a_runtime_directory_has_an_actionable_error(self):
+        result = subprocess.run([SCRIPT, "--panel"], input="[]", capture_output=True, text=True,
+                                env={"HOME": str(self.tmp), "PATH": os.environ["PATH"],
+                                     "HYPRLAND_INSTANCE_SIGNATURE": "test_instance"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("XDG_RUNTIME_DIR", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_only_executable_hooks_run_and_each_uses_its_own_interpreter(self):
         directory = self.m.HOOKS / (self.m.HOOK_NAME + ".d")

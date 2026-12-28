@@ -827,7 +827,9 @@ Panel {
       var m = lines[s].match(/^ws(\d+)\.json$/)
       if (m) snaps[parseInt(m[1], 10)] = true
     }
-    var info = desksOnTheMove ? {} : JSON.parse(wsJson || "{}")
+    var info = desksOnTheMove ? {} : JSON.parse(String(wsJson || "").trim() || "{}")
+    if (!desksOnTheMove && !Array.isArray(info.desks))
+      deskError = "Could not read the desks. Reopen the panel to try again."
     var desks = info.desks || []
     var slots = []
     for (var i = 0; i < desks.length; i++) {

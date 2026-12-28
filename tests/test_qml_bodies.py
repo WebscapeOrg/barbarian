@@ -723,7 +723,7 @@ class PanelActions(unittest.TestCase):
           let bin = process.cwd() + "/plugin/bin/"
           let currentJob = null, jobs = []
           let readProc = {}, applyProc = {}, pickScript = bin+"ws-bg-pick", applyScript = bin+"bar-arrange-apply"
-          let renumberScript = bin+"ws-renumber", reptilePanel = {}, desksOnTheMove = false
+          let renumberScript = bin+"ws-renumber", reptilePanel = {}, desksOnTheMove = false, deskError = ""
           let lmL = {}, lmR = {}, lmC = {}, lmCB = {clear() {}}, lmCE = lmCB
           let rows = [], lmW = {clear: () => rows = [], append: row => rows.push(row),
             get: i => rows[i], setProperty: (i,k,v) => rows[i][k] = v,
@@ -758,6 +758,12 @@ class PanelActions(unittest.TestCase):
           renumberDesks()
           assert.equal(new Set(pendingOrder[2].split(",")).size, 10)
           assert.deepEqual(pendingOrder.slice(3,5), ["--slots", deskSlots.join(",")])
+          reptilePanel.renumbering = false
+          renumberScript = "/usr/bin/false"
+          openPanel()
+          assert.match(deskError, /read.*desks/i)
+          assert.equal(canEditDesks, false)
+          assert.deepEqual(rows, [])
         """)
 
     def test_declined_desk_move_announces_only_the_reason(self):
