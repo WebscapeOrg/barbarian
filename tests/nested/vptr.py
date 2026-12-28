@@ -8,126 +8,117 @@ usage: vptr.py WIDTH HEIGHT cmd...   (WIDTH/HEIGHT = the output layout's extent)
   rdown / rup     right button
   sleep MS
 """
+from itertools import count
 import os
 import socket
 import struct
 import sys
 import time
 
-sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-sock.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("WAYLAND_DISPLAY", "wayland-0")))
-next_id = [2]
-
-
-def new_id():
-    next_id[0] += 1
-    return next_id[0] - 1
+LEFT_BUTTON = 0x110
+RIGHT_BUTTON = 0x111
+DISPLAY = 1
+identifiers = count(2)
+connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+connection.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("WAYLAND_DISPLAY", "wayland-0")))
 
 
 def pad_string(text):
     raw = text.encode() + b"\0"
-    raw += b"\0" * ((4 - len(raw) % 4) % 4)
-    return struct.pack("<I", len(text) + 1) + raw
+    return struct.pack("<I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
 
 
-def send(obj, opcode, payload=b""):
+def send(object_id, opcode, payload=b""):
     size = 8 + len(payload)
-    sock.sendall(struct.pack("<II", obj, (size << 16) | opcode) + payload)
+    connection.sendall(struct.pack("<II", object_id, (size << 16) | opcode) + payload)
 
 
-def read_events(until_callback):
-    buf = b""
-    globals_ = {}
-    done = False
-    sock.settimeout(2)
-    while not done:
-        chunk = sock.recv(65536)
-        if not chunk:
-            break
-        buf += chunk
-        while len(buf) >= 8:
-            obj, word = struct.unpack("<II", buf[:8])
+def register(body):
+    name, length = struct.unpack_from("<II", body)
+    interface = body[8:8 + length - 1].decode()
+    version_offset = 8 + length + (-length % 4)
+    version, = struct.unpack_from("<I", body, version_offset)
+    interfaces[interface] = (name, version)
+
+
+def synchronize():
+    callback = next(identifiers)
+    send(DISPLAY, 0, struct.pack("<I", callback))
+    connection.settimeout(2)
+    pending = b""
+    while chunk := connection.recv(65536):
+        pending += chunk
+        while len(pending) >= 8:
+            object_id, word = struct.unpack_from("<II", pending)
             size, opcode = word >> 16, word & 0xFFFF
-            if len(buf) < size:
+            if len(pending) < size:
                 break
-            body = buf[8:size]
-            buf = buf[size:]
-            if obj == 2 and opcode == 0:  # wl_registry.global
-                name = struct.unpack("<I", body[:4])[0]
-                length = struct.unpack("<I", body[4:8])[0]
-                iface = body[8:8 + length - 1].decode()
-                off = 8 + length + ((4 - length % 4) % 4)
-                version = struct.unpack("<I", body[off:off + 4])[0]
-                globals_[iface] = (name, version)
-            if obj == until_callback:
-                done = True
-    return globals_
+            if object_id == callback:
+                return
+            if object_id == registry and opcode == 0:
+                register(pending[8:size])
+            pending = pending[size:]
 
 
-registry = new_id()           # 2
-send(1, 1, struct.pack("<I", registry))       # wl_display.get_registry
-callback = new_id()
-send(1, 0, struct.pack("<I", callback))       # wl_display.sync
-globals_ = read_events(callback)
+def bind(interface, version):
+    name, available = interfaces[interface]
+    object_id = next(identifiers)
+    send(registry, 0, struct.pack("<I", name) + pad_string(interface)
+         + struct.pack("<II", min(version, available), object_id))
+    return object_id
 
-def bind(iface, version):
-    name, have = globals_[iface]
-    oid = new_id()
-    send(registry, 0, struct.pack("<I", name) + pad_string(iface) + struct.pack("<II", min(version, have), oid))
-    return oid
 
+interfaces = {}
+registry = next(identifiers)
+send(DISPLAY, 1, struct.pack("<I", registry))
+synchronize()
 seat = bind("wl_seat", 1)
 manager = bind("zwlr_virtual_pointer_manager_v1", 1)
-pointer = new_id()
-send(manager, 0, struct.pack("<II", seat, pointer))   # create_virtual_pointer
+pointer = next(identifiers)
+send(manager, 0, struct.pack("<II", seat, pointer))
 
-W, H = int(sys.argv[1]), int(sys.argv[2])
-args = sys.argv[3:]
+width, height = int(sys.argv[1]), int(sys.argv[2])
 start = time.monotonic()
-pos = [0, 0]
 
 
-def ms():
+def elapsed_ms():
     return int((time.monotonic() - start) * 1000) & 0xFFFFFFFF
 
 
-def frame():
+def move(horizontal, vertical):
+    send(pointer, 1, struct.pack("<IIIII", elapsed_ms(), int(horizontal), int(vertical), width, height))
     send(pointer, 4)
+    return horizontal, vertical
 
 
-def move(x, y):
-    pos[0], pos[1] = x, y
-    send(pointer, 1, struct.pack("<IIIII", ms(), int(x), int(y), W, H))
-    frame()
+def glide(position, horizontal, vertical, steps):
+    left, top = position
+    for step in range(1, steps + 1):
+        position = move(left + (horizontal - left) * step / steps, top + (vertical - top) * step / steps)
+        time.sleep(0.016)
+    return position
 
 
 def button(code, pressed):
-    send(pointer, 2, struct.pack("<III", ms(), code, 1 if pressed else 0))
-    frame()
+    send(pointer, 2, struct.pack("<III", elapsed_ms(), code, int(pressed)))
+    send(pointer, 4)
 
 
-i = 0
-while i < len(args):
-    cmd = args[i]
-    if cmd == "move":
-        move(float(args[i + 1]), float(args[i + 2])); i += 3
-    elif cmd == "glide":
-        tx, ty, n = float(args[i + 1]), float(args[i + 2]), int(args[i + 3])
-        fx, fy = pos
-        for k in range(1, n + 1):
-            move(fx + (tx - fx) * k / n, fy + (ty - fy) * k / n)
-            time.sleep(0.016)
-        i += 4
-    elif cmd in ("down", "up"):
-        button(0x110, cmd == "down"); i += 1
-    elif cmd in ("rdown", "rup"):
-        button(0x111, cmd == "rdown"); i += 1
-    elif cmd == "sleep":
-        time.sleep(int(args[i + 1]) / 1000); i += 2
+arguments = iter(sys.argv[3:])
+position = (0, 0)
+for command in arguments:
+    if command == "move":
+        position = move(float(next(arguments)), float(next(arguments)))
+    elif command == "glide":
+        position = glide(position, float(next(arguments)), float(next(arguments)), int(next(arguments)))
+    elif command in ("down", "up"):
+        button(LEFT_BUTTON, command == "down")
+    elif command in ("rdown", "rup"):
+        button(RIGHT_BUTTON, command == "rdown")
+    elif command == "sleep":
+        time.sleep(int(next(arguments)) / 1000)
     else:
-        sys.exit("unknown command " + cmd)
+        sys.exit("unknown command " + command)
     time.sleep(0.01)
 
-cb = new_id()
-send(1, 0, struct.pack("<I", cb))
-read_events(cb)
+synchronize()
