@@ -49,7 +49,6 @@ Panel {
   // Material Design's coiled snake (nf-md-snake, U+F150E) — looked up in the Nerd Fonts glyph
   // list, not guessed: the first guess at a codepoint drew a sliced circle (2026-09-03).
   readonly property string iconHero: "󱔎"
-  readonly property string iconCheck: ""
   readonly property string iconX: ""
   readonly property string iconRestore: ""
   readonly property string iconSave: ""
@@ -1057,6 +1056,7 @@ Panel {
     property bool capturing: false
     property bool keyListing: false
     property var manualModifiers: []
+    readonly property var hyperModifiers: ["CTRL", "ALT", "SHIFT", "SUPER"]
     property string queuedConflict: ""
     property string checkingConflict: ""
     property string openMenu: ""
@@ -1065,10 +1065,8 @@ Panel {
       var configured = model.apps || []
       var options = apps.filter(function (app) {
         if (app.launch === draft.launch) return true
-        for (var i = 0; i < configured.length; i++) {
-          if (configured[i].launch === app.launch || String(configured[i].match).toLowerCase() === String(app.match).toLowerCase()) return false
-        }
-        return true
+        var match = String(app.match).toLowerCase()
+        return !configured.some(saved => saved.launch === app.launch || String(saved.match).toLowerCase() === match)
       }).map(function (app) {
         return { "value": app.launch, "label": app.label }
       })
@@ -1218,14 +1216,15 @@ Panel {
 
     function isModifier(part) {
       var upper = String(part).toUpperCase()
-      return upper === "SUPER" || upper === "CTRL" || upper === "ALT"
-          || upper === "SHIFT" || upper === "HYPER"
+      return upper === "HYPER" || hyperModifiers.includes(upper)
+    }
+
+    function shortcutParts(shortcut) {
+      return String(shortcut).split(" + ").filter(part => part.trim() !== "")
     }
 
     function hasCompleteShortcut(shortcut) {
-      var parts = String(shortcut).split(" + ").filter(function (part) {
-        return String(part).trim() !== ""
-      })
+      var parts = shortcutParts(shortcut)
       return parts.length > 0 && !isModifier(parts[parts.length - 1])
     }
 
@@ -1274,14 +1273,12 @@ Panel {
       capturing = false
       keyListing = true
 
-      var parts = String(draft.key).split(" + ").filter(function (part) {
-        return String(part).trim() !== ""
-      })
+      var parts = shortcutParts(draft.key)
       var finalPart = parts.length ? parts[parts.length - 1] : ""
       var key = isModifier(finalPart) ? "" : finalPart
       manualModifiers = parts.filter(function (part) { return qa.isModifier(part) })
       if (manualModifiers.indexOf("HYPER") >= 0)
-        manualModifiers = ["CTRL", "ALT", "SHIFT", "SUPER"]
+        manualModifiers = hyperModifiers.slice()
       manualKeyField.text = key
       note = "Choose modifiers, then type the key."
       Qt.callLater(function () { manualKeyField.focusInput() })
@@ -1297,23 +1294,19 @@ Panel {
     }
 
     function toggleManualModifier(modifier) {
-      var all = ["CTRL", "ALT", "SHIFT", "SUPER"]
-      var mods = manualModifiers.slice()
       if (modifier === "HYPER") {
-        var allSelected = all.every(function (item) { return mods.indexOf(item) >= 0 })
-        mods = allSelected ? [] : all
-      } else if (mods.indexOf(modifier) >= 0) {
-        mods = mods.filter(function (item) { return item !== modifier })
+        manualModifiers = manualModifierSelected(modifier) ? [] : hyperModifiers.slice()
+      } else if (manualModifierSelected(modifier)) {
+        manualModifiers = manualModifiers.filter(item => item !== modifier)
       } else {
-        mods.push(modifier)
+        manualModifiers = manualModifiers.concat(modifier)
       }
-      manualModifiers = mods
       updateManualShortcut()
     }
 
     function manualModifierSelected(modifier) {
       if (modifier !== "HYPER") return manualModifiers.indexOf(modifier) >= 0
-      return ["CTRL", "ALT", "SHIFT", "SUPER"].every(function (item) {
+      return hyperModifiers.every(function (item) {
         return qa.manualModifiers.indexOf(item) >= 0
       })
     }
@@ -1339,7 +1332,7 @@ Panel {
       if (!key) return ""
       var all = (event.modifiers & Qt.MetaModifier) && (event.modifiers & Qt.ShiftModifier)
              && (event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.AltModifier)
-      if (all) return "CTRL + ALT + SHIFT + SUPER + " + key
+      if (all) return hyperModifiers.concat(key).join(" + ")
       var mods = []
       if (event.modifiers & Qt.MetaModifier) mods.push("SUPER")
       if (event.modifiers & Qt.ControlModifier) mods.push("CTRL")
@@ -1369,6 +1362,24 @@ Panel {
       }
     }
 
+    function updateAppList(data) {
+      if (!Array.isArray(data.apps)) throw new Error("invalid app list")
+      var choices = {}
+      var rows = []
+      for (var app of data.apps) {
+        if (typeof app.hide_on_close !== "boolean") throw new Error("invalid close choice")
+        choices[app.name] = app.hide_on_close
+        var row = Object.assign({}, app)
+        delete row.hide_on_close
+        rows.push(row)
+      }
+      var reserved = data.reserved_keys || ["SUPER + W", "SUPER + ALT + W"]
+      if (JSON.stringify(rows) !== JSON.stringify(model.apps)
+          || JSON.stringify(reserved) !== JSON.stringify(model.reserved_keys))
+        model = { "apps": rows, "reserved_keys": reserved }
+      closeChoices = choices
+    }
+
     Process {
       id: listProc
       stdout: StdioCollector { id: listOut; waitForEnd: true }
@@ -1376,22 +1387,7 @@ Panel {
       onExited: function(exitCode) {
         if (exitCode === 0) {
           try {
-            var data = JSON.parse(listOut.text)
-            if (!Array.isArray(data.apps)) throw new Error("invalid app list")
-            var choices = {}
-            var rows = []
-            for (var i = 0; i < data.apps.length; i++) {
-              if (typeof data.apps[i].hide_on_close !== "boolean") throw new Error("invalid close choice")
-              choices[data.apps[i].name] = data.apps[i].hide_on_close
-              var row = Object.assign({}, data.apps[i])
-              delete row.hide_on_close
-              rows.push(row)
-            }
-            var reserved = data.reserved_keys || ["SUPER + W", "SUPER + ALT + W"]
-            if (JSON.stringify(rows) !== JSON.stringify(qa.model.apps)
-                || JSON.stringify(reserved) !== JSON.stringify(qa.model.reserved_keys))
-              qa.model = { "apps": rows, "reserved_keys": reserved }
-            qa.closeChoices = choices
+            qa.updateAppList(JSON.parse(listOut.text))
           } catch (e) { qa.note = "Could not read the app list." }
         } else {
           qa.note = String(listErr.text || "Could not read the app list.").trim()
@@ -1728,7 +1724,6 @@ Panel {
           spacing: Style.space(14)
 
           Text {
-            id: appLabel
             width: Style.space(70)
             anchors.verticalCenter: parent.verticalCenter
             text: "App"
@@ -1909,9 +1904,10 @@ Panel {
     color: root.foreground
 
     function hit(area, x, y) {
-      var p = mark.mapFromItem(area, x, y)
+      var point = mark.mapFromItem(area, x, y)
       var margin = mark.hitMargin
-      return p.x > -margin && p.x < mark.width + margin && p.y > -margin && p.y < mark.height + margin
+      return point.x > -margin && point.x < mark.width + margin
+          && point.y > -margin && point.y < mark.height + margin
     }
   }
 
@@ -2154,7 +2150,6 @@ Panel {
         // rather than moved into a file of its own: the board reads a dozen properties off the
         // panel root, and a move would have turned a tab into a rewrite.
         Column {
-          id: desksTab
           width: parent.width
           spacing: Style.space(6)
           visible: root.tab === 0

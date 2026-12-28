@@ -33,10 +33,8 @@ Item {
   readonly property bool canRemoveBroken: selectedTheme !== null && selectedTheme.kind === "broken"
     && !selectedTheme.active && brokenCount > 1
 
-  function matchesFilter(theme, filter) {
-    if (!filter) return true
-    var f = filter.toLowerCase()
-    return theme.label.toLowerCase().indexOf(f) !== -1 || theme.slug.indexOf(f) !== -1
+  function matchesFilter(theme, query) {
+    return theme.label.toLowerCase().includes(query) || theme.slug.includes(query)
   }
 
   function byLabel(a, b) { return a.label.localeCompare(b.label) }
@@ -48,27 +46,26 @@ Item {
       hidden: { key: "hidden", title: "Hidden from Omarchy's picker", tone: "muted", themes: [] },
       broken: { key: "broken", title: "Broken links", tone: "urgent", themes: [] }
     }
-    for (var i = 0; i < themes.length; i++) {
-      var t = themes[i]
-      if (t.kind === "broken") groups.broken.themes.push(t)
-      else if (t.kind === "stock") (t.hidden ? groups.hidden : groups.stock).themes.push(t)
-      else groups.installed.themes.push(t)
+    for (var theme of themes) {
+      if (theme.kind === "broken") groups.broken.themes.push(theme)
+      else if (theme.kind === "stock") (theme.hidden ? groups.hidden : groups.stock).themes.push(theme)
+      else groups.installed.themes.push(theme)
     }
-    var out = []
-    var order = ["installed", "stock", "hidden", "broken"]
-    for (var j = 0; j < order.length; j++) {
-      var g = groups[order[j]]
-      g.themes.sort(byLabel)
-      if (g.themes.length > 0) out.push(g)
+    var sections = []
+    for (var group of [groups.installed, groups.stock, groups.hidden, groups.broken]) {
+      if (!group.themes.length) continue
+      group.themes.sort(byLabel)
+      sections.push(group)
     }
-    return out
+    return sections
   }
 
   function filterSections(groups, filter) {
     if (!filter) return groups
+    var query = filter.toLowerCase()
     var results = []
     for (var group of groups) {
-      var themes = group.themes.filter(theme => matchesFilter(theme, filter))
+      var themes = group.themes.filter(theme => matchesFilter(theme, query))
       if (themes.length) results.push({ key: group.key, themes: themes })
     }
     return results
@@ -371,7 +368,6 @@ Item {
   }
 
   Item {
-    id: content
     width: view.gridWidth
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.top: parent.top
@@ -484,7 +480,6 @@ Item {
       height: Style.space(112)
 
       Button {
-        id: closeButton
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.topMargin: Style.space(6)

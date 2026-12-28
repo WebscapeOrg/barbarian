@@ -38,7 +38,6 @@ Item {
     border.color: card.selected ? Commons.Color.accent : Util.alpha(Commons.Color.foreground, card.hovered ? 0.45 : 0.18)
 
     Item {
-      id: imageArea
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.top: parent.top

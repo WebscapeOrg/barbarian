@@ -118,22 +118,18 @@ Panel {
     function pinged(name: string): string { reptilePanel.quickAppsLoad(); return "ok" }
   }
 
-  readonly property string applyScript:
-    Qt.resolvedUrl("bin/bar-arrange-apply").toString().replace(/^file:\/\//, "")
-  readonly property string pickScript:
-    Qt.resolvedUrl("bin/ws-bg-pick").toString().replace(/^file:\/\//, "")
-  readonly property string addScript:
-    Qt.resolvedUrl("bin/ws-bg-add").toString().replace(/^file:\/\//, "")
-  readonly property string removeScript:
-    Qt.resolvedUrl("bin/ws-bg-remove").toString().replace(/^file:\/\//, "")
-  readonly property string restoreBgScript:
-    Qt.resolvedUrl("bin/ws-bg-restore").toString().replace(/^file:\/\//, "")
-  readonly property string renumberScript:
-    Qt.resolvedUrl("bin/ws-renumber").toString().replace(/^file:\/\//, "")
-  readonly property string stashScript:
-    Qt.resolvedUrl("bin/barbarian-stash").toString().replace(/^file:\/\//, "")
-  readonly property string uninstallScript:
-    Qt.resolvedUrl("bin/plugin-uninstall").toString().replace(/^file:\/\//, "")
+  function helperPath(name) {
+    return Qt.resolvedUrl("bin/" + name).toString().replace(/^file:\/\//, "")
+  }
+
+  readonly property string applyScript: helperPath("bar-arrange-apply")
+  readonly property string pickScript: helperPath("ws-bg-pick")
+  readonly property string addScript: helperPath("ws-bg-add")
+  readonly property string removeScript: helperPath("ws-bg-remove")
+  readonly property string restoreBgScript: helperPath("ws-bg-restore")
+  readonly property string renumberScript: helperPath("ws-renumber")
+  readonly property string stashScript: helperPath("barbarian-stash")
+  readonly property string uninstallScript: helperPath("plugin-uninstall")
   readonly property string snapDir: Quickshell.env("HOME") + "/.config/omarchy/workspace-layout/snapshots"
   // Dave's own background images live under here (ws-bg-add copies into it); the × trashes
   // these, and only hides a theme's shipped images, which are not his to delete.
@@ -225,13 +221,7 @@ Panel {
   // Solid-colour choices for the picker: black plus the current theme's palette.
   property var bgSolids: []
 
-  // Desks (Dave, 2026-09-19: delete one, reorder them "in the same way that it allows you to
-  // reorder bar icons"). Staged like every bar change and applied on close by bin/ws-renumber,
-  // which renumbers the desks in place and moves everything keyed by a desk's number with it.
-  // deskSlots: the desks' numbers when the panel opened, smallest first — the Nth desk in the
-  // staged order takes the Nth of them. deskMerges: desk number → the desk its windows move to,
-  // for each desk deleted this session. canEditDesks: false where the machine's config pins desks
-  // to numbers and nothing is installed to renumber it (see fillWorkspaces).
+  // Invariant: deskSlots gives the final numbers. A fresh row's num identifies it until apply.
   property var deskSlots: []
   property var deskMerges: ({})
   property bool canEditDesks: false
@@ -833,17 +823,6 @@ Panel {
     }
   }
 
-  // Desks come from Hyprland itself (works on both machines); recordings from the
-  // HYPER+S snapshot directory. Which workspaces are desks: the PERSISTENT ones where the
-  // config declares any (Dave's machine: 1–8, so the workout's 9 and a second screen's
-  // workspace stay out, exactly as the bar's own strip leaves them out), otherwise every
-  // workspace from 1 to 10 that exists (stock Omarchy, which declares none).
-  //
-  // Reordering and deleting desks (2026-09-19) renumbers them, and a desk's number is
-  // load-bearing wherever a config routes windows or keys to it. bin/ws-renumber moves what
-  // Barbarian and stock Omarchy own, and runs the machine's workspaces-renumbered hooks for
-  // the rest. So a machine whose config pins desks (any persistent one) and has no such hook
-  // cannot have its desks moved from here — its config would put them back at next login.
   function fillWorkspaces(wsJson, activeJson, snapText, pins) {
     pins = pins || {}
     lmW.clear()
@@ -977,18 +956,18 @@ Panel {
     if (skip >= 0 && !screens.includes(deskScreens[lmW.get(skip).num] || "")) return null
     var available = main ? screenSpares[main] : spareDeskNumbers()
     var held = new Map()
-    for (var n of baseSlots) {
-      var owner = deskScreens[n] || ""
+    for (var number of baseSlots) {
+      var owner = deskScreens[number] || ""
       if (!held.has(owner)) held.set(owner, [])
-      held.get(owner).push(n)
+      held.get(owner).push(number)
     }
-    var freed = main ? held.get(main).length - screens.filter(s => s === main).length : 0
+    var freed = main ? held.get(main).length - screens.filter(screen => screen === main).length : 0
     var needed = Math.max(0, fresh.length - freed)
     if (needed > available.length) return null
     var placeholder = Math.ceil(Math.max(0, ...liveIds) / deskLimit) * deskLimit
     for (var index of fresh) screens[index] = main
     if (needed) held.get(main).push(...available.slice(0, needed))
-    for (var numbers of held.values()) numbers.sort((a, b) => a - b)
+    for (var numbers of held.values()) numbers.sort((first, second) => first - second)
     return { slots: screens.map(screen => held.get(screen).shift()), fresh,
              placeholders: fresh.map((row, index) => main ? placeholder + index + 1 : available[index]),
              hasRoom: fresh.length < freed + available.length }
@@ -1117,7 +1096,6 @@ Panel {
   }
   function openBgPicker(n, name, pin) {
     if (isFresh(n)) return
-    console.log("BARB openBgPicker", n, name, pin)
     bgPickingName = name
     bgPickingPin = pin
     bgPicking = n
@@ -2025,7 +2003,6 @@ Panel {
     onMenuRequested: function(index, anchor) { root.openTileMenu(lane, index, anchor) }
 
     Rectangle {
-      id: dropIndicator
       visible: irow.receiving && (iconDrag.sourceRow !== irow || iconDrag.sourceIndex !== iconDrag.targetIndex)
       x: irow.startFor(irow.previewCount) + iconDrag.targetIndex * irow.slotWidth + irow.tileInset
       y: root.rowPad + root.tileHeight + Style.space(4)
@@ -2086,7 +2063,6 @@ Panel {
     // the row's far end. It is wider than a slot, so a lane of more than about twenty
     // tiles will reach it — the tiles squeeze first, and the chip paints on top.
     Item {
-      id: addTile
       z: 2
       x: irow.align === "right" ? 0
        : irow.align === "left" ? irow.width - width
@@ -2519,7 +2495,6 @@ Panel {
         }
 
         Text {
-          id: wname
           visible: root.wsEditing !== wrow.index
           anchors.left: wnum.right
           anchors.leftMargin: Style.space(8)
@@ -3406,7 +3381,6 @@ Panel {
             height: pickHead.implicitHeight
 
             Text {
-              id: pickBack
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
               text: "\u2039 back"
@@ -3663,9 +3637,6 @@ Panel {
         onConfirmed: root.closeConfirm(true)
       }
 
-      // The tile menu: the name, then the choices the eye and x offer in list mode. A
-      // The menu keeps focus on its selected action and forwards navigation to the
-      // panel key dispatcher. A press outside closes it and restores tile focus.
       Popup {
         id: tileMenu
         x: Math.max(0, Math.min(root.menuAnchor.x, keyCatcher.width - width))

@@ -35,7 +35,6 @@ Item {
   }
 
   PanelWindow {
-    id: panel
     visible: root.opened
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"

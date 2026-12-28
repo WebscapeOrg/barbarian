@@ -86,11 +86,7 @@ Item {
 
   Process { id: pruneProc }
 
-  // Omarchy rewrites this file whenever it rebuilds its theme picker's cache, and a rebuild
-  // brings hidden themes back, so a new signature means prune. ⚠️ IT IS READ EVERY 15 SECONDS, NOT
-  // ONLY WATCHED: in a throwaway VM on 2026-09-25 a watch set while the file did not exist yet (a
-  // fresh machine) never fired, not even after two rebuilds had written it. A restore deletes the
-  // file and Omarchy writes it anew, which is the same situation. Reading a 2 KB file is cheap.
+  // A watch can miss a newly created signature file after a cache rebuild.
   property string lastPickerSignature: ""
 
   function pickerSignatureRead(text) {
