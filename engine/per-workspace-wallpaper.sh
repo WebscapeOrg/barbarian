@@ -1,33 +1,6 @@
 #!/bin/bash
-# per-workspace-wallpaper.sh — a different wallpaper on each named workspace.
-#
-# ⚠️ REBUILT FOR QUATTRO, 2026-08-09. The original (T78/T83) drove **swaybg** directly — `pkill` +
-# relaunch with `-c #RRGGBB` or `-i <path>` — and rewrote the per-workspace waybar tint on the way.
-# Quattro retired swaybg AND waybar, so both halves of that script died at once. `git show
-# 3ebc40c9:omarchy/workspace-backgrounds/per-workspace-wallpaper.sh` is the old one.
-#
-# The replacement is better, not just different: Quickshell owns the background and exposes it over
-# IPC (`omarchy-shell background set|setInstant|transition|refresh`), so there is no process to kill,
-# no flicker, and a real cross-fade available for free.
-#
-# ⚠️ IT PICKS FROM THE CURRENT THEME BY DEFAULT, AND THAT IS THE POINT. Omarchy themes ship several
-# backgrounds; workspace N takes the Nth of them. Change theme and all six follow, with no
-# per-workspace config to re-point — which is exactly what broke repeatedly on the old one, where a
-# theme change or an `omarchy update` silently reset the named workspaces back to the theme image.
-#
-# To pin a specific image to a workspace, drop a file next to this script named `ws<N>.<ext>`
-# (e.g. `ws4.png`). That is the strongest of the three rules — nothing else can override it.
-#
-# To fill every workspace that has NO image of its own, drop `all.<ext>` next to this script. It
-# stands in for the theme's list, not for the per-workspace files. ⚰️ The plain-black `all.png`
-# that sat here from 2026-08-10 was retired on 2026-09-01 (Dave: "move away from the universal
-# all.png") — nothing installs one any more; the rule stays for a hand-dropped file.
-#
-# ⚠️ THE ORDER OF THOSE TWO WAS THE OTHER WAY ROUND UNTIL 2026-08-11, and it read as a broken
-# feature: Dave dropped `ws3.png` in and nothing happened, because `all.png` was still winning. A
-# blanket image is a mood he sets once; a per-workspace image is a deliberate choice about one
-# desk, so the deliberate one has to win or adding a picture looks like it did not work.
-
+# A pin in <theme>/ws<N>.<ext> takes priority over <theme>/all.<ext>, then all.<ext>,
+# then the automatic image from the theme's list.
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -126,8 +99,33 @@ repair_pin() { # <pin file> <theme name>
   fi
 }
 
+repair_hidden_images() {
+  local theme="$1" file="$2" name stem base extension replaced=""
+  [ -f "$file" ] || return 0
+  while IFS= read -r name || [ -n "$name" ]; do
+    [ -n "$name" ] || continue
+    if [[ "$theme" == "$(cat "$STATE/theme.name")" && -f "$STATE/theme/backgrounds/$name" ]]; then
+      replaced+="$name"$'\n'
+      continue
+    fi
+    stem="${name%.*}"
+    for base in "$HOME/.config/omarchy/themes/$theme/backgrounds" \
+                "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds"; do
+      [ -f "$base/$name" ] && continue
+      for extension in webp jpg jpeg png; do
+        if [ -f "$base/$stem.$extension" ]; then
+          name="$stem.$extension"
+          break 2
+        fi
+      done
+    done
+    replaced+="$name"$'\n'
+  done < "$file"
+  printf '%s' "$replaced" > "$file"
+}
+
 repair_pins() {
-  local theme_dir theme pin name replaced found stem ext base
+  local theme_dir theme pin
   for theme_dir in "$HERE"/*/; do
     [ -d "$theme_dir" ] || continue
     theme="${theme_dir%/}"; theme="${theme##*/}"
@@ -136,28 +134,7 @@ repair_pins() {
       [ -L "$pin" ] || continue
       repair_pin "$pin" "$theme"
     done
-    if [ -f "$theme_dir/hidden-images" ]; then
-      replaced=""
-      while IFS= read -r name || [ -n "$name" ]; do
-        [ -n "$name" ] || continue
-        stem="${name%.*}"
-        found=""
-        if [[ "$theme" == "$(cat "$STATE/theme.name")" && -f "$STATE/theme/backgrounds/$name" ]]; then
-          replaced+="$name"$'\n'
-          continue
-        fi
-        for base in "$HOME/.config/omarchy/themes/$theme/backgrounds" \
-                    "${OMARCHY_THEMES_DIR:-/usr/share/omarchy/themes}/$theme/backgrounds"; do
-          for ext in webp jpg jpeg png; do
-            if [ -f "$base/$stem.$ext" ] && [ ! -f "$base/$name" ]; then
-              found="$stem.$ext"; break 2
-            fi
-          done
-        done
-        replaced+="${found:-$name}"$'\n'
-      done < "$theme_dir/hidden-images"
-      printf '%s' "$replaced" > "$theme_dir/hidden-images"
-    fi
+    repair_hidden_images "$theme" "$theme_dir/hidden-images"
   done
   # A universal hand-dropped blanket (all.<ext> at the top level) is repaired against the
   # current theme, the one whose images it stands in for.
@@ -167,29 +144,14 @@ repair_pins() {
   done
 }
 
-# Which image workspace N should show. An explicit ws<N>.<ext> beats everything; failing that
-# `all.<ext>` covers whatever is left; otherwise index into the theme's list, wrapping if the theme
-# ships fewer images than there are workspaces.
 wallpaper_for() {
   local ws="$1" override theme
-  # PINS ARE PER-THEME since 2026-09-01 (Dave: a theme change should bring back the set
-  # you built under that theme, or start everything at Auto): a pin lives in a folder
-  # named after the theme it was picked under, so switching themes switches sets for
-  # free. The theme-set.d/workspace-background hook repaints the desk you are on the
-  # moment the theme changes.
   theme="$(cat "$STATE/theme.name" 2>/dev/null)"
-  # A picture chosen for ONE desk is the most deliberate thing anyone can say here, so it wins.
-  # ⚠️ The name must be exactly `ws<N>.<ext>` — `ws2-blue.png` does NOT match `ws2.*`. Two files
-  # named that way sat in the folder doing nothing from June until Dave deleted them on 11 Aug.
   if [ -n "$theme" ]; then
     for override in "$HERE/$theme/ws$ws".*; do
       [ -f "$override" ] && { printf '%s' "$override"; return 0; }
     done
   fi
-  # ⚠️ ONE FILE FILLS EVERY REMAINING WORKSPACE, and that is the point. "The rest all the same" is a
-  # thing David asks for as a mood rather than a setting, so it has to be one file to add and one
-  # file to delete — not an edit here, which would be a change he cannot make or undo himself.
-  # A theme-scoped blanket beats the universal one.
   for override in "$HERE/$theme"/all.* "$HERE"/all.*; do
     [ -f "$override" ] && { printf '%s' "$override"; return 0; }
   done
@@ -227,13 +189,6 @@ auto_image() {
   printf '%s' "$ws"
 }
 
-# ⚰️ THE ACTIVE-WINDOW BORDER HALF WAS REMOVED 2026-08-30, on Dave's word: the border is
-# theme-standard again, not per-workspace. It existed from 2026-08-11 ("can one make that
-# highlight match the bar color") and read the bar plugin's tints map — which the slimmed
-# widget no longer has. `git show d9933c7:omarchy/workspace-backgrounds/per-workspace-wallpaper.sh`
-# is the bordered era, including the AARGGBB-vs-RRGGBBAA rotation trap and the Quattro
-# `hyprctl eval` form, if a per-workspace border is ever wanted back.
-
 same_picture() { # <resolved path> <resolved path>
   [ "$1" = "$2" ] || cmp -s -- "$1" "$2"
 }
@@ -250,22 +205,8 @@ apply() {
   case "$ws" in ''|*[!0-9]*) return 0 ;; esac
   want="$(wallpaper_for "$ws")" || return 0
   [ -n "$want" ] || { remember_painted "$ws" "$(readlink "$STATE/background")"; return 0; }
-  # ⚠️ DE-DUPE OR IT REPAINTS ON EVERY SWITCH. Two workspaces can resolve to the same image (a theme
-  # with fewer backgrounds than workspaces wraps, or two desks pinned to one picture), and `setInstant`
-  # reloads even the image already on screen, a visible flicker for no change.
-  #
-  # ⚠️ COMPARE THE IMAGES, NOT THE PATHS. Each desk's pin is its own link (ws1.webp, ws2.webp) and the
-  # theme folder is a link too, so two desks showing one picture hand over different strings: both
-  # sides are resolved before they are compared. When the picture is the same, only the link moves,
-  # so a later re-pin of the desk left behind cannot change what a shell restart or the lock screen
-  # reads for this one. One-shot `apply` passes "force": a pin or theme has just changed under the
-  # link, and the shell, which cannot be asked what it shows, must be told.
-  #
-  # ⚠️ COMPARE AGAINST THE SYMLINK, NOT A REMEMBERED LAST VALUE. A remembered value says what THIS
-  # script last set; the link says what is actually on screen, and the two part company the moment
-  # anything else writes it — `omarchy theme set`, `omarchy theme bg next`. With one image for every
-  # workspace (the `all.<ext>` rule above) a remembered value would match forever, so the wallpaper
-  # would stay on whatever the theme change left behind and never come back.
+  # Performance: identical images under different pins need only a link change. Force a
+  # repaint after edits because the image behind the current link may have changed.
   shown="$(readlink -f "$want" 2>/dev/null)"
   [ -n "$shown" ] || shown="$want"
   if [ -z "$force" ] && same_picture "$shown" "$(readlink -f "$STATE/background" 2>/dev/null)"; then

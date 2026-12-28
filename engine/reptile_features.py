@@ -108,26 +108,35 @@ def write(values):
     atomic_write(SETTINGS_FILE, json.dumps(values, indent=2) + "\n")
 
 
+LOCK_TIMEOUT_SECONDS = 0.5
+LOCK_RETRY_SECONDS = 0.02
+LOCK_BUSY = "Another feature change is still saving. Try again in a moment."
+
+
+def acquire_file_lock(lock):
+    deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise SettingsError(LOCK_BUSY)
+            time.sleep(LOCK_RETRY_SECONDS)
+
+
 @contextmanager
 def settings_lock():
     global _lock_held
-    if not _thread_lock.acquire(timeout=0.5):
-        raise SettingsError("Another feature change is still saving. Try again in a moment.")
+    if not _thread_lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
+        raise SettingsError(LOCK_BUSY)
     try:
         if _lock_held:
             yield
             return
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(SETTINGS_FILE.with_suffix(".lock"), "a") as lock:
-            deadline = time.monotonic() + 0.5
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise SettingsError("Another feature change is still saving. Try again in a moment.")
-                    time.sleep(0.02)
+            acquire_file_lock(lock)
             _lock_held = True
             try:
                 yield
@@ -160,6 +169,15 @@ def sync_shortcuts(release_hidden=False):
     engine.generate(force_reload=True)
 
 
+def restore_shortcuts(settings, error):
+    write(settings)
+    try:
+        sync_shortcuts()
+    except (SettingsError, OSError):
+        raise SettingsError(f"{error} The saved choice was restored, but shortcuts could not be restored. Try again.") from error
+    raise SettingsError(f"{error} Your previous choice was kept.") from error
+
+
 def set_feature(key, value):
     if key not in DEFAULTS or not isinstance(value, bool):
         raise SettingsError("Choose a known feature and an on or off value.")
@@ -171,14 +189,9 @@ def set_feature(key, value):
         write({**stored, **previous, key: value})
         if key == "quick_apps":
             try:
-                sync_shortcuts(release_hidden=key == "quick_apps" and not value)
+                sync_shortcuts(release_hidden=not value)
             except (SettingsError, OSError) as error:
-                write({**stored, **previous})
-                try:
-                    sync_shortcuts()
-                except (SettingsError, OSError):
-                    raise SettingsError(f"{error} The saved choice was restored, but shortcuts could not be restored. Try again.") from error
-                raise SettingsError(f"{error} Your previous choice was kept.") from error
+                restore_shortcuts({**stored, **previous}, error)
         return read()
 
 
