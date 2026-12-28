@@ -80,6 +80,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -93,6 +94,8 @@ LAYOUTS = Path(os.environ.get("WS_RENUMBER_LAYOUTS")
 SCREENS = Path(os.environ.get("WS_RENUMBER_SCREENS") or HOME / ".local/state/omarchy")
 SNAPSHOTS = Path(os.environ.get("WS_LAYOUT_SNAPS") or HOME / ".config/omarchy/workspace-layout/snapshots")
 NUMBERS_PER_SCREEN = 10
+INSTANCE = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+SESSION = Path(os.environ["XDG_RUNTIME_DIR"]) / "hypr" / INSTANCE if INSTANCE else None
 HOOKS = Path(os.environ.get("WS_RENUMBER_HOOKS") or HOME / ".config/omarchy/hooks")
 HOOK_NAME = "workspaces-renumbered"
 LOG = HOME / ".local/state/omarchy/barbarian-renumber.log"
@@ -249,13 +252,17 @@ def screen_of_new_desks(order, fresh, screens):
     return next(filter(None, known), None)
 
 
-def spare_beside(numbers, taken):
-    """The first free number after these among their screen's ten, or any free one of the ten."""
+def available_numbers(numbers, taken):
     first = ten_of(min(numbers)) * NUMBERS_PER_SCREEN + 1
     free = [n for n in range(first, first + NUMBERS_PER_SCREEN) if n not in taken]
+    return sorted(free, key=lambda n: n <= max(numbers))
+
+
+def spare_beside(numbers, taken):
+    free = available_numbers(numbers, taken)
     if not free:
         raise Failure("that screen already has all the desks it can have")
-    return next((n for n in free if n > max(numbers)), free[0])
+    return free[0]
 
 
 def share_out(order, everyone, fresh, screens):
@@ -329,14 +336,63 @@ def parse_plan(order_arg, delete_args, add_args=(), screens=None):
 # ── the hook ─────────────────────────────────────────────────────────────────
 
 def hook_scripts():
-    found = []
-    single = HOOKS / HOOK_NAME
-    if single.is_file():
-        found.append(single)
+    candidates = [HOOKS / HOOK_NAME]
     folder = HOOKS / (HOOK_NAME + ".d")
     if folder.is_dir():
-        found += sorted(p for p in folder.iterdir() if p.is_file() and not p.name.endswith(".sample"))
-    return found
+        candidates.extend(sorted(folder.iterdir()))
+    return [path for path in candidates if not path.name.endswith(".sample")
+            and path.is_file() and os.access(path, os.X_OK)]
+
+
+def temporary_desks():
+    if not SESSION:
+        return []
+    try:
+        with (SESSION / "barbarian-desks").open() as marker:
+            try:
+                fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return json.load(marker)
+    except FileNotFoundError:
+        pass
+    return []
+
+
+def remember_temporary(numbers):
+    if not SESSION or not numbers:
+        return
+    # Invariant: the lock lasts only until the next config reload or compositor exit, even if the panel restarts.
+    with socket.socket(socket.AF_UNIX) as events:
+        events.connect(str(SESSION / ".socket2.sock"))
+        pending = SESSION / "barbarian-desks.new"
+        with pending.open("w") as marker:
+            json.dump(sorted(numbers), marker)
+            marker.flush()
+            fcntl.flock(marker, fcntl.LOCK_EX)
+            subprocess.Popen(["grep", "-q", "^configreloaded>>"], stdin=events, pass_fds=(marker.fileno(),),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            pending.replace(SESSION / "barbarian-desks")
+
+
+def configured_desks(workspaces):
+    temporary = temporary_desks()
+    return [n for n, desk in workspaces.items() if n > 0 and desk.get("ispersistent") and n not in temporary]
+
+
+def panel_info(workspaces):
+    screens = screens_of(workspaces)
+    configured = configured_desks(workspaces)
+    if configured:
+        desks = [n for n, desk in workspaces.items() if n > 0 and desk.get("ispersistent")]
+    else:
+        desks = [n for n in workspaces if 0 < n <= NUMBERS_PER_SCREEN]
+    groups = {}
+    if screens:
+        for n in desks:
+            groups.setdefault(screens[n], []).append(n)
+    return dict(editable=not configured or bool(hook_scripts()), screens=screens,
+                desks=[workspaces[n] for n in sorted(desks)], liveIds=list(workspaces),
+                spares={screen: available_numbers(held, workspaces) for screen, held in groups.items()})
 
 
 def hook_args(moves, deletes, adds):
@@ -347,11 +403,16 @@ def hook_args(moves, deletes, adds):
 
 
 def run_hooks(moves, deletes, adds):
+    scripts = hook_scripts()
+    if not scripts:
+        if configured_desks({w["id"]: w for w in query("workspaces")}):
+            raise Failure("Persistent desks need an executable workspaces-renumbered hook.")
+        return
     args = hook_args(moves, deletes, adds)
-    for script in hook_scripts():
+    for script in scripts:
         log(f"hook {script} {' '.join(args)}")
         environment = dict(os.environ, BARBARIAN_RENUMBER_LOCK=str(SNAPSHOTS / ".arranging"))
-        result = subprocess.run(["timeout", "-k", "2", "60", "bash", str(script), *args],
+        result = subprocess.run(["timeout", "-k", "2", "60", str(script), *args],
                                 capture_output=True, text=True, errors="replace", env=environment)
         if result.returncode in (124, 137):
             raise Failure(f"{script.name} timed out after 60 seconds.")
@@ -581,16 +642,19 @@ def leave_deleted_desks(merges, order, workspaces, focused):
         dispatch(f'hl.dsp.focus({{ workspace = "{focused}" }})')
 
 
-def make_desks(adds, monitor):
+def make_desks(adds, monitor, returning=None):
     """Each new desk, once the others have their numbers. The config makes one a hook wrote into it
     at the reload; one it does not have is made here, on the desks' screen, by a persistent rule that
     lasts until Hyprland next reloads its config. Named either way: a rule names a desk only as it
     is made, and a desk with no name gets its bare number back."""
-    if not adds:
+    planned = {n: (name, monitor) for n, name in adds.items()}
+    planned.update(returning or {})
+    if not planned:
         return
-    alive = {w["id"] for w in query("workspaces")}
-    for n, name in sorted(adds.items()):
-        if n not in alive:
+    persistent = {w["id"] for w in query("workspaces") if w.get("ispersistent")}
+    remember_temporary(set(planned) - persistent)
+    for n, (name, monitor) in sorted(planned.items()):
+        if n not in persistent:
             on = f", monitor = {lua_string(monitor)}" if monitor else ""
             evaluate(f'hl.workspace_rule({{ workspace = "{n}", persistent = true{on} }})')
             log(f"desk {n}: made for this session (the config does not name it)")
@@ -609,6 +673,9 @@ def report_order(mapping):
 
 
 def main():
+    if sys.argv[1:] == ["--panel"]:
+        print(json.dumps(panel_info({w["id"]: w for w in json.load(sys.stdin)})))
+        return
     if "--dry-run" in sys.argv:
         return rearrange({})
     result = {}
@@ -689,6 +756,8 @@ def rearrange(result):
     focused = query("activeworkspace").get("id")
     names = {old: (str(new_of[old]) if old not in workspaces or plain_name(workspaces[old])
                    else workspaces[old]["name"]) for old in existing}
+    returning = {new_of[n]: (names[n], workspaces[n].get("monitor")) for n in temporary_desks()
+                 if n in existing and n in workspaces and workspaces[n].get("ispersistent")}
     destinations = new_of | deletes
     expected = {window["address"]: destinations[window["workspace"]["id"]] for window in windows
                 if window["workspace"]["id"] in destinations}
@@ -727,7 +796,8 @@ def rearrange(result):
         result.update({old: new for old, new in moves.items()
                        if old not in filled and SNAPSHOTS / f"ws{new}.json" not in failed})
         monitor = screen_of_new_desks(order, fresh, screens_of(workspaces))
-        make_desks(adds, monitor or next((workspaces[n].get("monitor") for n in existing if n in workspaces), None))
+        monitor = monitor or next((workspaces[n].get("monitor") for n in existing if n in workspaces), None)
+        make_desks(adds, monitor, returning)
         engine = BACKGROUNDS / "per-workspace-wallpaper.sh"
         if os.access(engine, os.X_OK):
             subprocess.run([str(engine), "apply"], capture_output=True)
@@ -739,7 +809,7 @@ def rearrange(result):
             if address in live and live[address] != want]
     if lost:
         raise Failure("windows on the wrong desk: " + "; ".join(lost))
-    missing = sorted(set(adds) - {w["id"] for w in query("workspaces")})
+    missing = sorted((set(adds) | set(returning)) - {w["id"] for w in query("workspaces")})
     if missing:
         raise Failure(f"the new desk {missing[0]} was not made")
 
@@ -748,6 +818,8 @@ if __name__ == "__main__":
     try:
         main()
     except (Failure, OSError, ValueError) as problem:
+        if sys.argv[1:] == ["--panel"]:
+            sys.exit(str(problem))
         log(f"FAILED: {problem}")
         print(problem, file=sys.stderr)
         subprocess.run(["notify-send", "-u", "critical", "Barbarian could not finish the desk changes",

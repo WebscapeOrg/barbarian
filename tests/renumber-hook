@@ -1,3 +1,4 @@
+#!/bin/bash
 set -eu
 [ ! -f "$HOME/wait" ] || exec sleep infinity
 if [ -f "$HOME/refuse" ]; then

@@ -61,8 +61,9 @@ It puts a new desk at the end and opens its name for typing; Enter takes the nam
 any rename, applies the panel's changes and closes it, while Escape leaves it called "New
 workspace" (made with no name, it shows its bare number). Until then the new desk can be renamed,
 moved and removed (without the "are you sure", since nothing is on it), but has no background,
-recording or desk to go to. New desks take numbers no other workspace has, up to 10, and the
-button dims when there is none left.
+recording or desk to go to. On systems with separate numbers for each screen, new desks use
+the first existing desk's screen. The panel shows the numbers they will take on that screen.
+The button dims when there is no room in the screen's ten numbers.
 
 Drag a desk (either view), carry it with the keys, or use its menu; delete one from its menu
 (icon view) or its bin button (list view). Deleting asks first, and says where the desk's
@@ -79,6 +80,7 @@ reaches it. `plugin/bin/ws-renumber` does it in one pass after the panel closes:
 - every executable in `~/.config/omarchy/hooks/workspaces-renumbered.d/` runs first, with one
   `move:OLD:NEW` or `delete:OLD:NEW` argument per changed desk (for a deleted desk, `NEW` is the
   desk its windows went to) and one `add:NEW:NAME` per new desk (`add:NEW` when it has no name).
+  A hook runs under its own interpreter. Sample files ending in `.sample` are ignored.
   That is where a machine's own config — the desk table, window rules that name a desk by
   number, scripts that open things on a desk — follows along. A hook that exits non-zero stops
   the pass before any live desk moves. Each hook has 60 seconds to finish.
@@ -88,7 +90,8 @@ reaches it. `plugin/bin/ws-renumber` does it in one pass after the panel closes:
 - a new desk is made last, once the others have their numbers: by the config reload, where a
   hook wrote it into the config, or otherwise as a persistent workspace that lasts until
   Hyprland next reloads its config (with nowhere to write it down, an empty desk cannot outlive
-  that).
+  that). Barbarian keeps these temporary desks through its own rearrangements. A listener
+  on Hyprland's event socket releases their session record when the configuration reloads.
 
 The layout engine and Undo share the renumber tool's recording lock.
 A command started by a hook takes the lock itself if the pass has ended.

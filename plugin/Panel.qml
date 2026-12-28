@@ -240,11 +240,13 @@ Panel {
   // staged desks are real, and whether another can be added.
   property var baseSlots: []
   property var liveIds: []
+  property var deskScreens: ({})
+  property var screenSpares: ({})
   property int realDesks: 0
   property bool canAddDesk: false
   // SUPER+1…0 reach ten desks on stock Omarchy, and its strip lists no more.
   readonly property int deskLimit: 10
-  readonly property string deskLimitNote: "No spare workspace number up to " + deskLimit
+  readonly property string deskLimitNote: "No spare workspace number on this screen"
 
   // Undo (Dave, 2026-09-19: "ctrl-z to undo the last change you made to anything"). One history
   // for the open panel, oldest first. A staged change is undone by putting back a snapshot of
@@ -842,7 +844,7 @@ Panel {
   // Barbarian and stock Omarchy own, and runs the machine's workspaces-renumbered hooks for
   // the rest. So a machine whose config pins desks (any persistent one) and has no such hook
   // cannot have its desks moved from here — its config would put them back at next login.
-  function fillWorkspaces(wsJson, activeJson, snapText, pins, hookPresent) {
+  function fillWorkspaces(wsJson, activeJson, snapText, pins) {
     pins = pins || {}
     lmW.clear()
     var active = -1
@@ -853,12 +855,8 @@ Panel {
       var m = lines[s].match(/^ws(\d+)\.json$/)
       if (m) snaps[parseInt(m[1], 10)] = true
     }
-    var list = []
-    try { list = desksOnTheMove ? [] : JSON.parse(wsJson) } catch (e2) { return }
-    list.sort(function(a, b) { return a.id - b.id })
-    var pinned = list.filter(function(w) { return w.id >= 1 && w.ispersistent === true })
-    var desks = pinned.length > 0 ? pinned
-      : list.filter(function(w) { return w.id >= 1 && w.id <= 10 })
+    var info = desksOnTheMove ? {} : JSON.parse(wsJson || "{}")
+    var desks = info.desks || []
     var slots = []
     for (var i = 0; i < desks.length; i++) {
       var w = desks[i]
@@ -868,9 +866,11 @@ Panel {
                    bgPin: String(pins[w.id] || ""), windows: w.windows || 0, fresh: false })
     }
     baseSlots = slots
-    liveIds = list.map(function(w) { return w.id })
+    liveIds = info.liveIds || []
+    deskScreens = info.screens || {}
+    screenSpares = info.spares || {}
     deskMerges = ({})
-    canEditDesks = !desksOnTheMove && (pinned.length === 0 || hookPresent === true)
+    canEditDesks = info.editable === true
     syncDeskSlots()
   }
 
@@ -886,6 +886,11 @@ Panel {
     var name = lmW.get(from).name
     change("Move " + name, function() {
       lmW.move(from, to, 1)
+      if (!syncDeskSlots()) {
+        lmW.move(to, from, 1)
+        say(deskLimitNote)
+        return
+      }
       wsEditing = -1
       if (curLane === "W") cursor = to
     })
@@ -948,36 +953,42 @@ Panel {
 
   // ── desks: adding ───────────────────────────────────────────────────────────────
 
-  // Spare numbers for new desks: above every desk the panel opened with, never one another
-  // workspace has (a second screen's, the workout's while it runs), and no higher than deskLimit.
   function spareDeskNumbers() {
-    var top = 0, out = []
-    for (var i = 0; i < baseSlots.length; i++) top = Math.max(top, baseSlots[i])
+    var top = Math.max(0, ...baseSlots), out = []
     for (var n = top + 1; n <= deskLimit; n++) if (liveIds.indexOf(n) < 0) out.push(n)
     return out
   }
 
-  // A new desk stands in the order by a spare number — bin/ws-renumber's --add takes it, and it
-  // keeps rowForWs working — and the new desks hold the lowest spare numbers between them, so one
-  // removed leaves no gap in the numbers the desks end up with. Which new desk holds which number
-  // does not matter: the Nth desk takes the Nth number whatever it stood for. Also counts the real
-  // desks (the only real one cannot be deleted) and works out whether another desk fits.
-  // Called whenever a desk comes or goes, and after an undo.
   function syncDeskSlots() {
-    var spare = spareDeskNumbers(), fresh = [], real = 0
+    var main = "", fresh = [], screens = []
     for (var i = 0; i < lmW.count; i++) {
-      if (lmW.get(i).fresh) fresh.push({ row: i, num: lmW.get(i).num })
-      else real++
+      var row = lmW.get(i)
+      var screen = deskScreens[row.num] || ""
+      if (row.fresh) fresh.push(i)
+      else if (!main) main = screen
+      screens.push(screen)
     }
-    fresh.sort(function(a, b) { return a.num - b.num })
-    var slots = baseSlots.slice()
-    for (var k = 0; k < fresh.length && k < spare.length; k++) {
-      if (fresh[k].num !== spare[k]) lmW.setProperty(fresh[k].row, "num", spare[k])
-      slots.push(spare[k])
+    var available = main ? screenSpares[main] : spareDeskNumbers()
+    var held = new Map()
+    for (var n of baseSlots) {
+      var owner = deskScreens[n] || ""
+      if (!held.has(owner)) held.set(owner, [])
+      held.get(owner).push(n)
     }
-    deskSlots = slots
-    realDesks = real
-    canAddDesk = canEditDesks && fresh.length < spare.length
+    var freed = main ? held.get(main).length - screens.filter(s => s === main).length : 0
+    var needed = Math.max(0, fresh.length - freed)
+    if (needed > available.length) return false
+    var placeholder = Math.ceil(Math.max(0, ...liveIds) / deskLimit) * deskLimit
+    for (var j = 0; j < fresh.length; j++) {
+      lmW.setProperty(fresh[j], "num", main ? placeholder + j + 1 : available[j])
+      screens[fresh[j]] = main
+    }
+    if (needed) held.get(main).push(...available.slice(0, needed))
+    for (var numbers of held.values()) numbers.sort((a, b) => a - b)
+    deskSlots = screens.map(s => held.get(s).shift())
+    realDesks = lmW.count - fresh.length
+    canAddDesk = canEditDesks && realDesks > 0 && fresh.length < freed + available.length
+    return true
   }
 
   // The + button: a new desk at the end of the order, and straight into naming it.
@@ -1238,8 +1249,7 @@ Panel {
       var tail4 = String(tail3[1] || "").split("---BGS---")
       var tail4b = String(tail4[1] || "").split("---COLORS---")
       var tail5 = String(tail4b[1] || "").split("---PINS---")
-      var tail6 = String(tail5[1] || "").split("---HOOK---")
-      var tail7 = String(tail6[1] || "").split("---PLUGINS---")
+      var tail6 = String(tail5[1] || "").split("---PLUGINS---")
       canRename = String(tail4[0] || "").trim() !== ""
       var bgs = [], bl = String(tail4b[0] || "").split("\n")
       for (var bi = 0; bi < bl.length; bi++)
@@ -1271,7 +1281,7 @@ Panel {
       // Installed plugins: the ids with a manifest under ~/.config/omarchy/plugins, one
       // per line from the read pass — those tiles alone are offered an Uninstall.
       var installed = {}
-      var plugins = String(tail7[1] || "").split("---RETRY---")
+      var plugins = String(tail6[1] || "").split("---RETRY---")
       var il = plugins[0].split("\n")
       for (var ii = 0; ii < il.length; ii++) {
         var pid = il[ii].trim()
@@ -1279,8 +1289,7 @@ Panel {
       }
       pluginIds = installed
       retryUninstalls = String(plugins[1] || "").split("\n").filter(id => installed[id] === true)
-      fillWorkspaces(tail[0] || "[]", tail2[0] || "{}", tail3[0] || "", pins,
-                     String(tail7[0] || "").trim() !== "")
+      fillWorkspaces(tail[0], tail2[0] || "{}", tail3[0] || "", pins)
     } catch (e) {
       loadError = error.trim().replace(/^bar-arrange-apply: /, "") || "Could not read the bar layout file."
     }
@@ -1470,15 +1479,14 @@ Panel {
     readProc.command = ["sh", "-c",
       '"$1" --recover || exit 1; ' +
       "cat \"$HOME/.config/omarchy/shell.json\"; echo ---BARHIDDEN---; cat \"$HOME/.config/omarchy/bar-hidden.json\" 2>/dev/null || echo '{}'; " +
-      "echo ---WS---; hyprctl workspaces -j 2>/dev/null; echo ---ACTIVE---; hyprctl activeworkspace -j 2>/dev/null; " +
+      'echo ---WS---; hyprctl workspaces -j | "$2" --panel; echo ---ACTIVE---; hyprctl activeworkspace -j 2>/dev/null; ' +
       "echo ---SNAPS---; ls \"$HOME/.config/omarchy/workspace-layout/snapshots\" 2>/dev/null; " +
       "echo ---CANRENAME---; command -v \"$HOME/.local/bin/workspace-edit\" 2>/dev/null || true; " +
       "echo ---BGS---; tn=\"$(cat \"$HOME/.local/state/omarchy/current/theme.name\" 2>/dev/null)\"; d=\"$(readlink -f \"$HOME/.local/state/omarchy/current/theme\")/backgrounds\"; h=\"$HOME/.config/omarchy/workspace-backgrounds/$tn/hidden-images\"; { find -L \"$HOME/.config/omarchy/backgrounds/$tn\" -maxdepth 1 -type f; find -L \"$d\" -maxdepth 1 -type f | awk -F/ -v h=\"$h\" 'BEGIN { while ((getline name < h) > 0) hidden[name] } !($NF in hidden)'; } 2>/dev/null | sort; " +
       "echo ---COLORS---; cat \"$HOME/.local/state/omarchy/current/theme/colors.toml\" 2>/dev/null; " +
       'echo ---PINS---; "$0" --pins; ' +
-      "echo ---HOOK---; ls -A \"$HOME/.config/omarchy/hooks/workspaces-renumbered\" \"$HOME/.config/omarchy/hooks/workspaces-renumbered.d\" 2>/dev/null; " +
       'echo ---PLUGINS---; for d in "$HOME/.config/omarchy/plugins"/*; do [ -f "$d/manifest.json" ] && printf "%s\\n" "${d##*/}"; done; ' +
-      'echo ---RETRY---; for d in "$HOME/.local/state/omarchy/barbarian-uninstall"/*; do [ -d "$d" ] && printf "%s\\n" "${d##*/}"; done; true', pickScript, applyScript]
+      'echo ---RETRY---; for d in "$HOME/.local/state/omarchy/barbarian-uninstall"/*; do [ -d "$d" ] && printf "%s\\n" "${d##*/}"; done; true', pickScript, applyScript, renumberScript]
     readProc.running = true
   }
   function readAgainAfterOrder() {

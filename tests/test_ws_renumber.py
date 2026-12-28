@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +34,7 @@ def load(tmp):
     loader.exec_module(module)
     module.LOG = tmp / "log"
     module.SNAPSHOTS = tmp / "snapshots"
+    module.SESSION = None
     module.report_order = mock.Mock()
     return module
 
@@ -41,6 +43,23 @@ class Plan(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.m = load(self.tmp)
+
+    def test_only_executable_hooks_run_and_each_uses_its_own_interpreter(self):
+        directory = self.m.HOOKS / (self.m.HOOK_NAME + ".d")
+        directory.mkdir(parents=True)
+        single = self.m.HOOKS / self.m.HOOK_NAME
+        single.write_text("exit 9\n")
+        (directory / "folder").mkdir()
+        sample = directory / "demo.sample"
+        sample.write_text("#!/bin/sh\nexit 10\n")
+        sample.chmod(0o755)
+        self.assertEqual(self.m.hook_scripts(), [])
+        real = directory / "index"
+        real.write_text("#!/usr/bin/env python3\nimport sys\nprint(sys.argv[1])\n")
+        real.chmod(0o755)
+        self.assertEqual(self.m.hook_scripts(), [real])
+        self.m.run_hooks({1: 2}, {}, {})
+        self.assertIn("  move:1:2", self.m.LOG.read_text())
 
     def test_reorder_permutes_the_same_numbers(self):
         order, merges, new_of, moves, deletes, adds = self.m.parse_plan("1,3,2,4", [])
@@ -331,7 +350,8 @@ class StandInHyprland:
 
     def answer(self, what, code="", *_):
         if what == "workspaces":
-            return json.dumps([{"id": n, "name": name, "monitor": self.screen(n)} for n, name in self.names.items()])
+            return json.dumps([{"id": n, "name": name, "monitor": self.screen(n),
+                                "ispersistent": n in self.persistent} for n, name in self.names.items()])
         if what == "monitors":
             shown = {"A": self.focused, "B": self.shown_beside}
             return json.dumps([{"name": screen, "activeWorkspace": {"id": n}} for screen, n in shown.items() if n])
@@ -378,6 +398,64 @@ class Pass(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.m = load(self.tmp)
         self.m.SETTLE = 0
+
+    def test_session_desks_expire_at_reload_even_if_the_number_becomes_configured(self):
+        desks = StandInHyprland(False)
+        desks.configured.clear()
+        desks.persistent.clear()
+        self.m.SESSION = self.tmp
+        observers = []
+        start = self.m.subprocess.Popen
+
+        def watch(*args, **kwargs):
+            observer = start(*args, **kwargs)
+            observers.append(observer)
+            self.addCleanup(observer.wait, timeout=5)
+            return observer
+
+        with socket.socket(socket.AF_UNIX) as events, \
+             mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(self.m.subprocess, "Popen", watch):
+            events.bind(str(self.tmp / ".socket2.sock"))
+            events.listen()
+            self.m.make_desks({7: "New"}, "A")
+            workspaces = {w["id"]: w for w in self.m.query("workspaces")}
+            self.assertTrue(workspaces[7]["ispersistent"])
+            self.assertEqual(len(observers), 1)
+            with events.accept()[0] as connection:
+                panel = self.m.panel_info(workspaces)
+                self.assertTrue(panel["editable"])
+                self.assertEqual([desk["id"] for desk in panel["desks"]], list(range(1, 8)))
+                self.m.run_hooks({1: 2}, {}, {})
+                connection.sendall(b"workspacev2>>2,Two\nconfigreloaded>>\n")
+                observers[0].wait(timeout=5)
+                self.assertFalse(self.m.panel_info(workspaces)["editable"])
+                with self.assertRaisesRegex(self.m.Failure, "executable.*hook"):
+                    self.m.run_hooks({1: 2}, {}, {})
+
+    def test_a_second_addition_keeps_the_first_empty_session_desk(self):
+        desks = StandInHyprland(False)
+        desks.configured.clear()
+        desks.persistent.clear()
+        self.renumber(desks, "1,2,3,4,5,6,7", True, add=["7:Garden"])
+        with mock.patch.object(self.m, "temporary_desks", return_value=[7]):
+            self.renumber(desks, "1,2,3,4,5,6,7,8", True, add=["8:Hall"])
+        self.assertEqual(desks.persistent, {7, 8})
+        self.assertEqual(desks.names[7], "Garden")
+
+    def test_a_sample_hook_cannot_authorise_a_persistent_move(self):
+        desks = StandInHyprland(False)
+        folder = self.m.HOOKS / (self.m.HOOK_NAME + ".d")
+        folder.mkdir(parents=True)
+        sample = folder / "test.sample"
+        sample.write_text("#!/bin/sh\nexit 0\n")
+        sample.chmod(0o755)
+        with mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
+             mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]), \
+             self.assertRaisesRegex(self.m.Failure, "executable.*hook"):
+            self.m.main()
+        self.assertEqual(desks.reloads, 0)
+        self.assert_order(desks, range(1, 7))
 
     def renumber(self, desks, order, bar_follows, delete=(), add=()):
         def hook(moves, deletes, _adds):
@@ -459,6 +537,8 @@ class Pass(unittest.TestCase):
     def test_new_pass_after_refused_move_uses_only_the_new_order(self):
         folder = self.recordings()
         desks = StandInHyprland(False)
+        desks.persistent.clear()
+        desks.configured.clear()
         with mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
              mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]):
             with mock.patch.object(self.m, "change_id", side_effect=self.m.Failure("move refused")), \
@@ -716,6 +796,8 @@ class Pass(unittest.TestCase):
             replace(source, target)
 
         desks = StandInHyprland(False)
+        desks.persistent.clear()
+        desks.configured.clear()
         with mock.patch.object(os, "replace", fail_once), mock.patch.object(self.m, "hyprctl", desks.hyprctl), \
              mock.patch.object(sys, "argv", ["ws-renumber", "--order", "2,1,3,4,5,6"]), \
              self.assertRaisesRegex(self.m.Failure, "ws2.json"):

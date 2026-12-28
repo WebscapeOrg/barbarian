@@ -316,6 +316,7 @@ class PanelActions(unittest.TestCase):
           let iconDrag = {reset() {}}, deskDrag = iconDrag, keyCatcher = {Accessible: {announce() {}}}
           let Accessible = {}, confirmOpen, confirmAction, undoNote, wsEditing, cursor, curLane
           let rows = ['First','Second'], gestureState = null, changeDepth = 0, dirty = false
+          let syncDeskSlots = () => true
           let lmW = {count: 2, get: i => ({name: rows[i], label: rows[i]}),
                      move: (from, to) => rows.splice(to, 0, rows.splice(from, 1)[0])}
           let modelFor = () => lmW, captureStaged = () => ({W: rows.slice()})
@@ -471,13 +472,71 @@ class PanelActions(unittest.TestCase):
           assert.equal(loadError, "Could not read the bar layout file.")
         """, "onExited: function(status)")
 
+    def test_panel_reads_real_hook_eligibility_and_previews_each_screens_numbers(self):
+        self.exercise("Panel.qml", "readRows loadRows displayName fillWorkspaces syncDeskSlots "
+                      "spareDeskNumbers addDesk moveDesk renumberDesks", """
+          const fs = require("node:fs"), child = require("node:child_process")
+          const home = fs.mkdtempSync(require("node:os").tmpdir() + "/desks-")
+          let shell = home + "/.config/omarchy", state = home + "/.local/state/omarchy"
+          let hooks = shell + "/hooks/workspaces-renumbered.d"
+          fs.mkdirSync(hooks + "/subdir", {recursive: true})
+          fs.mkdirSync(state + "/monitors", {recursive: true})
+          fs.mkdirSync(state + "/current/theme/backgrounds", {recursive: true})
+          fs.writeFileSync(state + "/current/theme.name", "pine")
+          fs.writeFileSync(state + "/monitors/workspaces", "")
+          fs.writeFileSync(shell + "/shell.json", '{"bar":{"layout":{}}}')
+          fs.writeFileSync(hooks + "/demo.sample", "exit 1", {mode: 0o755})
+          fs.writeFileSync(hooks + "/index", "#!/bin/sh\\nexit 0\\n", {mode: 0o644})
+          let desks = [1,2,3,4,5,6,8,11,12].map(id => ({id, monitor: id < 11 ? "A" : "B", ispersistent: id !== 8}))
+          fs.writeFileSync(home + "/hyprctl", '#!/bin/sh\\ncase "$1" in workspaces) echo ' +
+            "'" + JSON.stringify(desks) + "' ;; *) echo '{}' ;; esac\\n", {mode: 0o755})
+          let bin = process.cwd() + "/plugin/bin/"
+          let readProc = {}, pickScript = bin+"ws-bg-pick", applyScript = bin+"bar-arrange-apply"
+          let renumberScript = bin+"ws-renumber", reptilePanel = {}, desksOnTheMove = false
+          let lmL = {}, lmR = {}, lmC = {}, lmCB = {clear() {}}, lmCE = lmCB
+          let rows = [], lmW = {clear: () => rows = [], append: row => rows.push(row),
+            get: i => rows[i], setProperty: (i,k,v) => rows[i][k] = v,
+            move: (from,to) => rows.splice(to,0,rows.splice(from,1)[0]), get count() {return rows.length}}
+          let tileMenu = {close() {}}, Qt = {callLater() {}}, focusIconCursor = () => {}
+          let iconDrag = {}, deskDrag = {}, keyCatcher = {Accessible:{announce(){}}}, Accessible = {}
+          let deskLimit = 10, change = (_, mutate) => mutate(), nextJob = () => {}
+          function fillLane() {}
+          function laneOrder() { return [] }
+          function openPanel() {
+            readProc.running = false
+            readRows()
+            let [program, ...args] = readProc.command
+            let data = child.execFileSync(program, args, {encoding:"utf8",
+              env:{HOME:home, XDG_RUNTIME_DIR:home, PATH:home + ":/usr/bin:/bin"}})
+            loadRows(data, "")
+            assert.equal(loadError, "")
+          }
+          openPanel()
+          assert.equal(canEditDesks, false, "sample, folder and ordinary file")
+          fs.chmodSync(hooks + "/index", 0o755)
+          openPanel()
+          assert.equal(canAddDesk, true)
+          addDesk()
+          assert.deepEqual(deskSlots, [1,2,3,4,5,6,11,12,7])
+          assert.ok(!liveIds.includes(rows[8].num))
+          assert.notEqual(rows[8].num, 7)
+          addDesk()
+          assert.equal(deskSlots[9], 9)
+          moveDesk(6,0)
+          assert.deepEqual(deskSlots, [11,1,2,3,4,5,6,12,13,14])
+          renumberDesks()
+          assert.equal(new Set(pendingOrder[2].split(",")).size, 10)
+        """)
+
     def test_opening_either_panel_only_reads_the_desk_order(self):
         self.exercise("Panel.qml", "readRows", """
           let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag, reptilePanel = {renumbering: false}
           let confirmOpen, confirmAction, gestureState, changeDepth, undoNote, dirty, cancelled, motto = 0
           let readProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move', desksOnTheMove
           handle()
-          assert.ok(!readProc.command.includes('move'))
+          assert.equal(readProc.command[5], 'move')
+          assert.match(readProc.command[2], /"[$]2" --panel/)
+          assert.doesNotMatch(readProc.command[2], /--order|--delete|--add/)
           assert.match(readProc.command[2], /hyprctl workspaces/)
           assert.doesNotMatch(readProc.command[2], /basename/)
         """, "onOpenedChanged:")
@@ -505,10 +564,10 @@ class PanelActions(unittest.TestCase):
     def test_a_panel_opened_during_a_new_order_lists_the_desks_when_it_has_ended(self):
         self.exercise("Panel.qml", "readRows readAgainAfterOrder fillWorkspaces displayName", """
           let opened = true, dirty = false, gestureState = null, iconDrag = {busy: false}, desksOnTheMove = false
-          let reptilePanel = {renumbering: true}, readProc = {}, pickScript = 'pick', applyScript = 'bar'
+          let reptilePanel = {renumbering: true}, readProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move'
           let rows = ['old'], lmW = {clear: () => rows = [], append: row => rows.push(row.name)}
           let baseSlots, liveIds, canEditDesks, deskMerges = {2: 1}, syncDeskSlots = () => {}
-          let list = names => fillWorkspaces(JSON.stringify(names.map((name, i) => ({id: i + 1, name}))), '{}', '', {}, true)
+          let list = names => fillWorkspaces(JSON.stringify({editable:true, desks:names.map((name, i) => ({id: i + 1, name}))}), '{}', '', {})
           readRows()
           list(['First', 'Second'])
           assert.deepEqual(rows, [])
