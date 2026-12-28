@@ -102,6 +102,13 @@ Item {
 
     // Tiles never overlap and sit `spacing` apart, in model order.
     function verifyPacked() {
+      tryVerify(function() {
+        for (var j = 0; j < desks.count; j++) {
+          var tile = row.itemAt(j)
+          if (!tile || tile.identity !== desks.get(j).name || tile.x !== row.itemX(j)) return false
+        }
+        return true
+      })
       for (var i = 1; i < desks.count; i++) {
         var before = row.itemAt(i - 1), after = row.itemAt(i)
         compare(after.x, before.x + before.width + row.spacing, "tile " + i + " sits right after tile " + (i - 1))
@@ -122,14 +129,13 @@ Item {
       scene.menuCount = 0
       scene.selectedIndex = -1
       pointerAt(690, 190)
-      wait(10)
+      verifyPacked()
     }
 
     function cleanup() {
       controller.reset()
       mouseRelease(scene, 690, 190, Qt.LeftButton, Qt.NoModifier, 1)
       mouseHeld = false
-      wait(5)
     }
 
     function test_layout_data() {
@@ -141,8 +147,7 @@ Item {
     // 60 + 90 + 40 + 120 wide, three 4px gaps: 322 in all.
     function test_layout(data) {
       row.alignment = data.alignment
-      wait(10)
-      compare(row.itemAt(0).x, data.start)
+      tryCompare(row.itemAt(0), "x", data.start)
       verifyPacked()
     }
 
@@ -170,7 +175,6 @@ Item {
       release(target.x + 60, target.y)
       compare(scene.dropCount, 1)
       compare(names(), "D1,D2,D3,D0")
-      wait(10)
       verifyPacked()
       compare(controller.busy, false)
     }

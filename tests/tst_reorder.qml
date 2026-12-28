@@ -132,6 +132,15 @@ Item {
                       rect.y + (offsetY === undefined ? rect.height / 2 : offsetY))
     }
 
+    function verifyReady(row) {
+      tryVerify(function() {
+        for (var i = 0; i < row.count; i++) {
+          if (!row.itemAt(i) || row.tileRect(i) !== row.tileRect(i, true)) return false
+        }
+        return !row.itemAt(row.count)
+      })
+    }
+
     function pointerAt(x, y) {
       mouseMove(scene, x, y, 1, mouseHeld ? Qt.LeftButton : Qt.NoButton)
     }
@@ -190,14 +199,14 @@ Item {
       scene.selectedLane = ""
       scene.lastDrop = ({})
       pointerAt(680, 330)
-      wait(10)
+      verifyReady(leftRow)
+      verifyReady(rightRow)
     }
 
     function cleanup() {
       controller.reset()
       mouseRelease(scene, 680, 330, Qt.LeftButton, Qt.NoModifier, 1)
       mouseHeld = false
-      wait(5)
     }
 
     function test_firstMovePastThresholdLiftsTile() {
@@ -279,7 +288,7 @@ Item {
 
     function test_emptyLaneAcceptsDrop() {
       rightModel.clear()
-      wait(10)
+      verifyReady(rightRow)
       begin(leftRow, 2)
       var point = rightRow.mapToItem(scene, rightRow.width / 2, rightRow.height / 2)
       pointerAt(point.x, point.y)
@@ -298,7 +307,7 @@ Item {
       rightRow.width = 220
       rightRow.alignment = data.alignment
       fill(rightModel, "R", 6)
-      wait(10)
+      verifyReady(rightRow)
       controller.motionDuration = 160
       begin(leftRow, 0)
       var point = centerOfSlot(rightRow, 6)
