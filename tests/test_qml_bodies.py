@@ -298,7 +298,7 @@ class PanelActions(unittest.TestCase):
 
     def test_unsuccessful_edit_does_not_schedule_a_restore_or_change_the_board(self):
         self.exercise("Reptile.qml", "edit q editFinished invalidateDesks cancelAdding", """
-          let desk = 2, dirty = [], busy = false, tool = 'layout', editProc = {}, loadError = ""
+          let desk = 2, dirty = [], busy = false, tool = 'layout', editProc = {}, loadError = "", saveError
           let deskWrite = null, reloadPending = false, model = "old", load = () => {}
           let markDirty = n => dirty.push(n), takeModel = text => model = text
           edit(["remove", "0"])
@@ -306,7 +306,7 @@ class PanelActions(unittest.TestCase):
           desk = 3
           editFinished(1, "", "No space")
           assert.equal(model, "old")
-          assert.equal(loadError, "No space")
+          assert.equal(saveError, "No space")
           assert.equal(deskWrite, null)
           assert.deepEqual(dirty, [])
           edit(["swap", "0", "1"])
@@ -320,9 +320,57 @@ class PanelActions(unittest.TestCase):
           assert.match(loadError, /saved/i)
         """)
 
+    def test_a_failed_save_stays_on_screen_after_the_board_reloads(self):
+        for write in ("edit(['remove', '0'])", "saveNow()"):
+            with self.subTest(write=write):
+                self.exercise("Reptile.qml", "edit saveNow q load editFinished readFinished takeModel invalidateDesks "
+                              "cancelAdding deskFor clearDirty isDirty markDirty", """
+                  let model = {desks: [{ws: 2}], screen: [1600, 1000], active: 2}, desk = 2
+                  let readProc = {}, editProc = {}, deskWrite = null, reloadPending = false, renumbering = false
+                  let tool = "layout", loadError = "", saveError = "", dirtyList = [], featureEnabled = () => true
+                  let busy = false, picking = false, Qt = {callLater: action => action()}
+                  let board = JSON.stringify(model)
+                  let shown = () => %s
+                  let write = () => { %s }
+                  write()
+                  load()
+                  assert.equal(reloadPending, true)
+                  editFinished(1, "", "No space")
+                  assert.equal(readProc.running, true)
+                  assert.equal(shown(), "No space")
+                  readProc.running = false
+                  readFinished(0, board, "")
+                  assert.equal(shown(), "No space", "after the reload")
+                  write()
+                  editFinished(0, board, "")
+                  assert.equal(shown(), "", "after a save that worked")
+                """ % (self.error_shown("Reptile.qml"), write))
+
+    def error_shown(self, name):
+        source = (ROOT / "plugin" / name).read_text()
+        shown = re.search(r"^ *text: (.*)$", source[source.index("id: errText"):], re.M)
+        return shown[1].replace("root.", "")
+
+    def test_a_failed_save_is_shown_until_the_panel_that_showed_it_closes(self):
+        self.exercise("Reptile.qml", "", """
+          let opened = false, motto = 0, picking, cancelAdding = () => {}, load = () => {}
+          let root = {quickAppsLoad() {}, loadFeatures() {}}
+          let loadError = "", saveError = "No space"
+          opened = true
+          handle()
+          assert.equal(saveError, "No space", "a save that failed while the panel was closed")
+          loadError = "Could not read the desk recordings."
+          opened = false
+          handle()
+          assert.equal(saveError, "No space", "another message was shown in its place")
+          loadError = ""
+          handle()
+          assert.equal(saveError, "")
+        """, "onOpenedChanged:")
+
     def test_failed_refresh_leaves_no_stale_desk_to_edit(self):
         self.exercise("Reptile.qml", "editFinished readFinished takeModel invalidateDesks cancelAdding", """
-          let model, desk, loadError, deskWrite, reloadPending = false, renumbering = false
+          let model, desk, loadError, saveError, deskWrite, reloadPending = false, renumbering = false
           const markDirty = () => {}
           for (const fail of [
             () => editFinished(1, '{"saved":true}', 'Refresh failed'),
@@ -464,14 +512,14 @@ class PanelActions(unittest.TestCase):
     def test_editor_save_waits_for_success_and_remembers_the_chosen_desk(self):
         self.exercise("Reptile.qml", "saveNow clearDirty editFinished invalidateDesks cancelAdding", """
           let desk = 2, dirtyList = [2,3], busy = false, tool = 'layout', editProc = {}
-          let deskWrite = null, reloadPending = false, loadError = '', reads = 0, load = () => reads++
+          let deskWrite = null, reloadPending = false, loadError = '', saveError, reads = 0, load = () => reads++
           let model, takeModel = text => model = text
           saveNow()
           assert.deepEqual(dirtyList, [2,3])
           assert.match(editProc.command[2], /snapshot --quiet 2 --panel/)
           desk = 3
           editFinished(1, '', 'No space')
-          assert.match(loadError, /No space/)
+          assert.match(saveError, /No space/)
           assert.deepEqual(dirtyList, [2,3])
           assert.equal(reads, 0)
           saveNow()
@@ -667,6 +715,7 @@ class PanelActions(unittest.TestCase):
                       width: 300; height: 300
                       property string loadError: "Permission denied: '/home/example/" + "folder/".repeat(20) + "'"
                       property string deskError: ""
+                      property string saveError: ""
                       property string fontFamily: "monospace"
                       property color urgent: "red"
                       property var bar: null

@@ -90,6 +90,7 @@ Panel {
     if (opened) load()
   }
   property string loadError: ""
+  property string saveError: ""
   // The add flow: the picker replaces the board; a pick becomes `adding` and waits for the
   // block it should sit beside (a desk with nothing recorded skips the wait).
   property bool picking: false
@@ -299,11 +300,12 @@ Panel {
       try { saved = JSON.parse(text).saved === true } catch (e) {}
     }
     if (saved) {
+      saveError = ""
       if (snapshot) clearDirty(change.desk)
       else markDirty(change.desk)
     }
     if (!saved) {
-      loadError = error.trim() || (snapshot ? "Could not save this desk." : "Could not update the layout.")
+      saveError = error.trim() || (snapshot ? "Could not save this desk." : "Could not update the layout.")
     } else if (status !== 0) {
       invalidateDesks("Layout saved. " + (error.trim() || "Could not reload the recordings."))
     } else if (snapshot && !text.trim().startsWith("{")) {
@@ -381,6 +383,8 @@ Panel {
       load()
       root.quickAppsLoad()
       root.loadFeatures()
+    } else if (!loadError) {
+      saveError = ""
     }
   }
 
@@ -2184,14 +2188,14 @@ Panel {
 
           Item {
             width: parent.width
-            height: root.loadError !== "" ? errText.implicitHeight + Style.space(6) : 0
-            visible: root.loadError !== ""
+            height: errText.text !== "" ? errText.implicitHeight + Style.space(6) : 0
+            visible: errText.text !== ""
 
             Text {
               id: errText
               anchors.verticalCenter: parent.verticalCenter
               width: parent.width
-              text: root.loadError
+              text: root.loadError || root.saveError
               textFormat: Text.PlainText
               wrapMode: Text.Wrap
               font.family: root.fontFamily
