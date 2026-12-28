@@ -278,7 +278,7 @@ class PanelActions(unittest.TestCase):
         """)
 
     def test_unsuccessful_edit_does_not_schedule_a_restore_or_change_the_board(self):
-        self.exercise("Reptile.qml", "edit q editFinished", """
+        self.exercise("Reptile.qml", "edit q editFinished invalidateDesks cancelAdding", """
           let desk = 2, dirty = [], busy = false, tool = 'layout', editProc = {}, loadError = ""
           let deskWrite = null, reloadPending = false, model = "old", load = () => {}
           let markDirty = n => dirty.push(n), takeModel = text => model = text
@@ -299,6 +299,30 @@ class PanelActions(unittest.TestCase):
           editFinished(1, '{"saved":true}', "Cannot read the other desk")
           assert.deepEqual(dirty, [3,4])
           assert.match(loadError, /saved/i)
+        """)
+
+    def test_failed_refresh_leaves_no_stale_desk_to_edit(self):
+        self.exercise("Reptile.qml", "editFinished readFinished takeModel invalidateDesks cancelAdding", """
+          let model, desk, loadError, deskWrite, reloadPending = false, renumbering = false
+          const markDirty = () => {}
+          for (const fail of [
+            () => editFinished(1, '{"saved":true}', 'Refresh failed'),
+            () => readFinished(1, '', 'Refresh failed'),
+            () => readFinished(0, 'not a model', '')
+          ]) {
+            model = {desks:[{ws:2,windows:[{title:"removed"}]}],screen:[1600,1000]}
+            desk = 2
+            deskWrite = {desk}
+            adding = {klass:"paint"}
+            fail()
+            assert.equal(adding, null)
+            assert.equal(desk, 0)
+            assert.deepEqual(model.desks, [])
+            assert.ok(loadError)
+            takeModel('{"active":1,"desks":[{"ws":1}],"screen":[1600,1000]}')
+            assert.equal(desk, 1)
+            assert.equal(loadError, "")
+          }
         """)
 
     def test_desk_reads_during_a_new_order_wait_and_do_not_display_the_old_order(self):

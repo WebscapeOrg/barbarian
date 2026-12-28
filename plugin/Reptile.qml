@@ -256,10 +256,15 @@ Panel {
       return
     }
     if (status === 0) takeModel(text)
-    else {
-      desk = 0
-      loadError = error.trim() || "Could not read the desk recordings."
-    }
+    else invalidateDesks(error.trim())
+  }
+
+  function invalidateDesks(message) {
+    desk = 0
+    picking = false
+    cancelAdding()
+    model = Object.assign({}, model, {desks: []})
+    loadError = message || "Could not read the desk recordings."
   }
 
   function takeModel(text) {
@@ -269,8 +274,7 @@ Panel {
       model = next
       loadError = ""
     } catch (e) {
-      desk = 0
-      loadError = "Could not read the desk recordings."
+      invalidateDesks()
       return
     }
     if (desk === 0 || !deskFor(desk)) desk = model.active
@@ -298,9 +302,8 @@ Panel {
       try { saved = JSON.parse(text).saved === true } catch (e) {}
       if (saved) {
         markDirty(changed)
-        desk = 0
-      }
-      loadError = (saved ? "Layout saved. " : "") + (error.trim() || "Could not update the layout.")
+        invalidateDesks("Layout saved. " + (error.trim() || "Could not reload the recordings."))
+      } else loadError = error.trim() || "Could not update the layout."
     }
     if (reloadPending) load()
   }
@@ -2087,10 +2090,11 @@ Panel {
             PanelActionButton {
               iconText: root.iconRestore
               visible: root.tab === 0
-              enabled: !root.busy && !actProc.running && root.featureEnabled("restore_layouts")
+              enabled: root.desk !== 0 && !root.busy && !actProc.running && root.featureEnabled("restore_layouts")
               opacity: enabled ? 1 : 0.45
-              tooltipText: enabled ? "Go to " + root.deskName + " and put it back now (HYPER+R there)"
-                                   : "Layout restoration is off in Features"
+              tooltipText: root.featuresReady && !root.featureEnabled("restore_layouts")
+                ? "Layout restoration is off in Features"
+                : enabled ? "Go to " + root.deskName + " and put it back now (HYPER+R there)" : ""
               foreground: root.foreground
               hoverColor: root.accent
               fontFamily: root.fontFamily
