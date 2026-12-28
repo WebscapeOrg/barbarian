@@ -1349,6 +1349,33 @@ def place_new(is_it, ws, timeout, floating=False):
     return c
 
 
+@contextlib.contextmanager
+def lifted_tiles(ws):
+    present = tiled_on(ws)
+    usual_ratio = default_split_ratio()
+    try:
+        for window in present:
+            dispatch(f'hl.dsp.window.float({{ action = "enable", window = "address:{window["address"]}" }})')
+        if present and not wait_until(lambda: not tiled_on(ws), 2.0):
+            raise ValueError("Could not float the tiled windows.")
+        yield present, usual_ratio
+    except BaseException:
+        with contextlib.suppress(OSError):
+            dispatch('hl.dsp.layout("preselect x")')
+        for window in present:
+            with contextlib.suppress(OSError):
+                dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{window["address"]}" }})')
+        raise
+    finally:
+        set_default_split_ratio(usual_ratio)
+
+
+def tile_window(address, ws):
+    dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{address}" }})')
+    if not wait_until(lambda: is_tiled(address, ws), 2.0):
+        raise ValueError("Could not put a window back in the layout.")
+
+
 def rebuild(ws, steps, assigned):
     """Walk the opening order. A window that is here is floated with the rest first and tiled back
     at its step; one that is missing is launched at its step and waited for. Either way dwindle
@@ -1357,15 +1384,8 @@ def rebuild(ws, steps, assigned):
 
     Returns (opened, failed, unplaced, leftovers_retiled): `unplaced` are the classes that had
     no way to start and got no placeholder either."""
-    present = tiled_on(ws)
-    for c in present:
-        dispatch(f'hl.dsp.window.float({{ action = "enable", window = "address:{c["address"]}" }})')
-    if present:
-        wait_until(lambda: not tiled_on(ws), 2.0)
-
     addr, opened, failed, unplaced = {}, [], [], []
-    usual_ratio = default_split_ratio()
-    try:
+    with lifted_tiles(ws) as (present, usual_ratio):
         for i, s in enumerate(steps):
             klass = s["win"]["class"]
             if s["after"] is not None and s["after"] in addr and focus_window(addr[s["after"]]):
@@ -1378,8 +1398,7 @@ def rebuild(ws, steps, assigned):
                 dispatch(f'hl.dsp.layout("preselect {s["side"]}")')
             c = assigned.get(i)
             if c:
-                dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{c["address"]}" }})')
-                wait_until(lambda: is_tiled(c["address"], ws), 2.0)
+                tile_window(c["address"], ws)
                 addr[i] = c["address"]
                 continue
             cmd = launcher_or_recorded(s["win"], ws)
@@ -1402,9 +1421,6 @@ def rebuild(ws, steps, assigned):
         leftovers = [c for c in present if c["address"] not in addr.values()]
         for c in leftovers:
             dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{c["address"]}" }})')
-    finally:
-        # Whatever happened, the next window Dave opens by hand gets dwindle's usual split.
-        set_default_split_ratio(usual_ratio)
     return opened, failed, unplaced, len(leftovers)
 
 
@@ -2300,18 +2316,13 @@ def reseat_locked(ws, klass):
 
 
 def _reseat_walk(ws, steps, assigned, focused_address):
-    present = tiled_on(ws)
-    for c in present:
-        dispatch(f'hl.dsp.window.float({{ action = "enable", window = "address:{c["address"]}" }})')
-    if present:
-        wait_until(lambda: not tiled_on(ws), 2.0)
-    addr, usual_ratio = {}, default_split_ratio()
+    addr = {}
 
     def give_focus_back():
         if focused_address and any(c["address"] == focused_address for c in on_ws(ws)):
             dispatch(f'hl.dsp.focus({{ window = "address:{focused_address}" }})')
 
-    try:
+    with lifted_tiles(ws) as (present, usual_ratio):
         for i, s in enumerate(steps):
             c = assigned.get(i)
             if c is None:
@@ -2320,21 +2331,12 @@ def _reseat_walk(ws, steps, assigned, focused_address):
                 share = s.get("share")
                 set_default_split_ratio(2 * share if share is not None else usual_ratio)
                 dispatch(f'hl.dsp.layout("preselect {s["side"]}")')
-            dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{c["address"]}" }})')
-            wait_until(lambda: is_tiled(c["address"], ws), 2.0)
+            tile_window(c["address"], ws)
             addr[i] = c["address"]
         # Strangers keep their desk, tiled back in at the end rather than left floating.
         for c in present:
             if c["address"] not in addr.values():
                 dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{c["address"]}" }})')
-    except BaseException:
-        # An automatic pass must never leave the desk exploded: whatever is still floating
-        # goes back into the tree, best-effort, before the error surfaces.
-        for c in on_ws(ws):
-            dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{c["address"]}" }})')
-        raise
-    finally:
-        set_default_split_ratio(usual_ratio)
     give_focus_back()
     return 0
 
@@ -2373,10 +2375,11 @@ def command():
             print(__doc__)
             return 2
         try:
-            return reseat(int(sys.argv[2]), sys.argv[3])
+            desk = int(sys.argv[2])
         except ValueError:
             print(__doc__)
             return 2
+        return reseat(desk, sys.argv[3])
     if sys.argv[1] in ("fill", "forget"):
         print(__doc__)
         return 2

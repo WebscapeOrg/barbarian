@@ -775,6 +775,44 @@ class Reseat(unittest.TestCase):
                                  "address": f"0x{i + 1}", "at": [100 * i, 0],
                                  "size": [400, 800], "floating": False})
 
+    def test_interrupted_rebuild_and_reseat_only_retile_the_original_tiles(self):
+        guest = dict(self.windows[0], address="0xf", floating=True)
+        for operation in (engine.rebuild, engine._reseat_walk):
+            for failure in ("second float", "first tile", "timeout"):
+                with self.subTest(operation=operation.__name__, failure=failure):
+                    floating = {guest["address"]}
+                    commands = []
+
+                    def dispatch(command):
+                        commands.append(command)
+                        if "window.float" not in command:
+                            return
+                        address = command.split("address:")[1].split('"')[0]
+                        if 'action = "enable"' in command:
+                            if failure == "second float" and address == "0x2":
+                                raise OSError("second float")
+                            floating.add(address)
+                        else:
+                            if failure == "first tile" and sum("disable" in c for c in commands) == 1:
+                                raise OSError("first tile")
+                            floating.discard(address)
+
+                    steps = [{"win": self.windows[0], "after": None}]
+                    args = [4, steps, {0: self.windows[0]}]
+                    if operation == engine._reseat_walk:
+                        args.append(None)
+                    with mock.patch.object(engine, "tiled_on", return_value=self.windows), \
+                         mock.patch.object(engine, "on_ws", return_value=self.windows + [guest]), \
+                         mock.patch.object(engine, "dispatch", side_effect=dispatch), \
+                         mock.patch.object(engine, "wait_until", return_value=failure != "timeout"), \
+                         mock.patch.object(engine, "default_split_ratio", return_value=1.2), \
+                         mock.patch.object(engine, "set_default_split_ratio") as ratio, \
+                         self.assertRaises((OSError, ValueError)):
+                        operation(*args)
+                    self.assertEqual(floating, {"0xf"})
+                    ratio.assert_called_with(1.2)
+                    self.assertIn('hl.dsp.layout("preselect x")', commands)
+
     def record_at(self, path):
         pathlib.Path(path).write_text(json.dumps(self.record))
 
