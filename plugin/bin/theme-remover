@@ -72,72 +72,75 @@ is_hidden() {
   grep -qxF -- "$1" "$HIDDEN_FILE" 2>/dev/null
 }
 
-# The same search omarchy-theme-switcher uses, so a card shows what Omarchy's picker shows.
-find_preview() {
-  local theme_path="$1" preview name
-
-  for name in preview.png preview.jpg preview.jpeg preview.webp preview.gif preview.bmp; do
-    preview=$(find -L "$theme_path" -maxdepth 1 -type f -iname "$name" -print -quit 2>/dev/null)
-    if [[ -n $preview ]]; then
-      printf '%s\n' "$preview"
-      return
-    fi
-  done
-
-  if [[ -d $theme_path/backgrounds ]]; then
-    find -L "$theme_path/backgrounds" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' \) -print 2>/dev/null | sort | head -n 1
-  fi
-}
-
-# One tab-separated row per theme: slug, label, kind, preview, active, hidden.
-#   user     a folder of yours                       → trash
-#   link     a link of yours that still resolves     → unlink
-#   broken   a link of yours whose target is gone    → unlink
-#   overlay  your copy of one of Omarchy's themes    → trash or unlink yours; Omarchy's stays
-#   stock    ships with Omarchy                      → hide
-theme_rows() {
-  local active path slug kind preview
-  active=$(active_theme)
-
-  for path in "$USER_THEMES"/*; do
-    [[ -e $path || -L $path ]] || continue
-    slug=${path##*/}
-    if [[ -L $path && ! -e $path ]]; then
-      kind=broken
-    elif [[ -d $STOCK_THEMES/$slug ]]; then
-      kind=overlay
-    elif [[ -L $path ]]; then
-      kind=link
-    elif [[ -d $path ]]; then
-      kind=user
-    else
-      continue
-    fi
-
-    preview=""
-    if [[ $kind != broken ]]; then
-      preview=$(find_preview "$path")
-      [[ -z $preview && $kind == overlay ]] && preview=$(find_preview "$STOCK_THEMES/$slug")
-    fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$slug" "$(label_for "$slug")" "$kind" "$preview" \
-      "$([[ $slug == "$active" ]] && echo 1 || echo 0)" 0
-  done
-
-  for path in "$STOCK_THEMES"/*/; do
-    path=${path%/}
-    slug=${path##*/}
-    has_user_copy "$slug" && continue
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$slug" "$(label_for "$slug")" stock "$(find_preview "$path")" \
-      "$([[ $slug == "$active" ]] && echo 1 || echo 0)" "$(is_hidden "$slug" && echo 1 || echo 0)"
-  done
-}
-
 list() {
-  theme_rows | jq -Rsc '
-    split("\n") | map(select(length > 0) | split("\t") | {
-      slug: .[0], label: .[1], kind: .[2], preview: .[3],
-      active: (.[4] == "1"), hidden: (.[5] == "1")
-    })'
+  exec python3 -S - "$USER_THEMES" "$STOCK_THEMES" "$ACTIVE_FILE" "$HIDDEN_FILE" <<'PY'
+import json
+import os
+import re
+import sys
+
+user, stock, active_file, hidden_file = sys.argv[1:]
+extensions = ("png", "jpg", "jpeg", "webp", "gif", "bmp")
+
+
+def read(path):
+    try:
+        with open(path) as stream:
+            return stream.read()
+    except FileNotFoundError:
+        return ""
+
+
+def entries(folder):
+    try:
+        with os.scandir(folder) as files:
+            return sorted(files, key=lambda entry: entry.name)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def preview(folder):
+    files = {entry.name.lower(): entry.path for entry in entries(folder) if entry.is_file()}
+    for extension in extensions:
+        name = "preview." + extension
+        if name in files:
+            return files[name]
+    for entry in entries(os.path.join(folder, "backgrounds")):
+        if entry.name.lower().endswith(suffixes) and entry.is_file():
+            return entry.path
+    return ""
+
+
+def themes():
+    originals = {entry.name: entry.path for entry in entries(stock)
+                 if not entry.name.startswith(".") and entry.is_dir()}
+    for entry in entries(user):
+        slug = entry.name
+        if slug.startswith("."):
+            continue
+        original = originals.pop(slug, None)
+        if entry.is_symlink() and not os.path.exists(entry.path):
+            yield slug, "broken", ""
+        elif original:
+            yield slug, "overlay", preview(entry.path) or preview(original)
+        elif entry.is_symlink():
+            yield slug, "link", preview(entry.path)
+        elif entry.is_dir():
+            yield slug, "user", preview(entry.path)
+    for slug, path in originals.items():
+        yield slug, "stock", preview(path)
+
+
+suffixes = tuple("." + extension for extension in extensions)
+active = read(active_file).rstrip("\n")
+hidden = set(read(hidden_file).splitlines())
+rows = []
+for slug, kind, picture in themes():
+    label = re.sub(r"(^|-)[a-z]", lambda part: part.group().upper(), slug).replace("-", " ")
+    rows.append(dict(slug=slug, label=label, kind=kind, preview=picture,
+                     active=slug == active, hidden=kind == "stock" and slug in hidden))
+print(json.dumps(rows))
+PY
 }
 
 lock_state() {

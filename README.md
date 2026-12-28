@@ -307,8 +307,8 @@ The shortcut stays available if the desktop cannot confirm that move.
 - Omarchy with `qs.Ui` and `qs.Commons.ShellIpc`. Both panels share one handler so
   the running shell can answer directly. Calls through `qs ipc` still work.
 - ImageMagick (`magick`) for solid-colour wallpapers
-- `jq` and `gio` (both in a standard Omarchy install) for the theme grid — `gio trash` is what
-  makes a removed theme recoverable
+- Python 3 for the layout engines and theme list, `jq` for the installer, and `gio trash` to
+  keep removed themes recoverable
 - The plugin must be **listed in `shell.json`'s right section** to load at all —
   Omarchy keeps that file machine-local, so add the id by hand after installing.
 
