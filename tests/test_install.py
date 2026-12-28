@@ -212,6 +212,22 @@ class Install(unittest.TestCase):
         sidecar.write_text(json.dumps(hidden) + "\n")
         return shell, sidecar
 
+    def test_split_sections_migrate_old_widgets_and_find_twins_in_other_sections(self):
+        for plugin in ["tinkerbell.reptile", "tinkerbell.arrange"]:
+            (self.home / ".config/omarchy/plugins" / plugin).mkdir(parents=True)
+        _, sidecar = self.write_bar([], {
+            "centerBegin": [{"index": 2, "entry": {"id": "skylark", "size": 4}},
+                            {"index": 3, "entry": {"id": "magpie"}}],
+            "centerEnd": [{"index": 0, "entry": {"id": "magpie-mail"}},
+                          {"index": 1, "entry": {"id": "tinkerbell.reptile"}},
+                          {"index": 2, "entry": {"id": "tinkerbell.arrange"}}]})
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(sidecar.read_text()), {
+            "centerBegin": [{"index": 2, "entry": {"id": "magpie-calendar", "size": 4}}],
+            "centerEnd": [{"index": 0, "entry": {"id": "magpie-mail"}},
+                          {"index": 2, "entry": {"id": "atlas.arrange"}}]})
+
     def test_a_widget_hidden_under_an_old_name_takes_the_new_one(self):
         """#7371: Skylark became Magpie Calendar. Its hidden entry keeps its spot and settings,
         and the entry on the bar is left for the calendar's own installer to rename."""

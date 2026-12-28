@@ -1207,7 +1207,8 @@ Panel {
       var secL = layout.left || [], secC = layout.center || [], secR = layout.right || []
       var secCB = split ? (layout.centerBegin || []) : [], secCE = split ? (layout.centerEnd || []) : []
       var pkL = parked.left || [], pkC = parked.center || [], pkR = parked.right || []
-      var pkCB = split ? (parked.centerBegin || []) : [], pkCE = split ? (parked.centerEnd || []) : []
+      var pkCB = parked.centerBegin || [], pkCE = parked.centerEnd || []
+      if (!split) pkC = pkCB.concat(pkC, pkCE)
       function findWs(list) {
         for (var fi = 0; fi < list.length; fi++)
           if (/\.workspaces$/.test(String(list[fi].id || ""))) return String(list[fi].id)

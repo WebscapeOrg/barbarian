@@ -179,9 +179,7 @@ layout = data["bar"]["layout"]
 # works against the other: its CB/CE rows simply land in `center`, where pre-4.5 shows them.
 split = "centerBegin" in layout or "centerEnd" in layout
 LANES = ("L", "CB", "C", "CE", "R") if split else ("L", "C", "R")
-KEYS = {"L": "left", "C": "center", "R": "right",
-        "CB": "centerBegin" if split else "center",
-        "CE": "centerEnd" if split else "center"}
+KEYS = {"L": "left", "CB": "centerBegin", "C": "center", "CE": "centerEnd", "R": "right"}
 if not split:
     want = [({"CB": "C", "CE": "C"}.get(lane, lane), wid, hid) for lane, wid, hid in want]
 sections = {ln: layout.get(KEYS[ln], []) for ln in LANES}
@@ -239,12 +237,12 @@ if os.path.exists(side):
     if repair_hidden:
         if not isinstance(sd, dict):
             sys.exit(0)
-        rows = [sd.get(KEYS[ln], []) for ln in LANES]
+        rows = [sd.get(key, []) for key in KEYS.values()]
         if any(not isinstance(lane, list) or any(not isinstance(row, dict)
                or not isinstance(row.get("entry"), dict) for row in lane) for lane in rows):
             sys.exit(0)
-    for ln in LANES:
-        parked_in[ln] = sd.get(KEYS[ln], [])
+    for lane, key in KEYS.items():
+        parked_in[lane if lane in LANES else "C"].extend(sd.get(key, []))
 
 # Omarchy unloads a third-party service, panel or overlay when its last shell.json entry
 # leaves the bar. Keep its id in plugins[] while its bar icon is parked. Repair mode brings

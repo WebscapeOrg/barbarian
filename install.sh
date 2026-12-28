@@ -581,7 +581,7 @@ if [ -d "$OLD_PLUGIN_DIR" ] && ! busy; then
 import json, os, tempfile
 
 OLD = "tinkerbell.reptile"
-LANES = ("left", "center", "right")
+LANES = ("left", "centerBegin", "center", "centerEnd", "right")
 
 def rewrite(path, transform):
     if not os.path.exists(path):
@@ -645,7 +645,7 @@ if [ -d "$OLD_ARRANGE_DIR" ] && [ "$PLUGIN_ID" = "atlas.arrange" ] && ! busy; th
 import json, os, tempfile
 
 OLD, NEW = "tinkerbell.arrange", "atlas.arrange"
-LANES = ("left", "center", "right")
+LANES = ("left", "centerBegin", "center", "centerEnd", "right")
 
 def rewrite(path, transform):
     if not os.path.exists(path):
@@ -719,7 +719,7 @@ PANEL_OPEN="$PANEL_OPEN" python3 - <<'PY'
 import json, os, sys, tempfile
 
 RENAMED = {"skylark": "magpie-calendar", "magpie": "magpie-mail"}
-LANES = ("left", "center", "right")
+LANES = ("left", "centerBegin", "center", "centerEnd", "right")
 path = os.path.expanduser("~/.config/omarchy/bar-hidden.json")
 
 def follow(data):

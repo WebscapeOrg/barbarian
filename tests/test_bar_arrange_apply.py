@@ -65,6 +65,17 @@ class CentreSections(unittest.TestCase):
     def parked(self):
         return json.loads(self.hidden.read_text())
 
+    def test_a_three_section_bar_keeps_both_hidden_flanks(self):
+        begin = {"index": 0, "entry": {"id": "test.first", "size": 14}}
+        end = {"index": 1, "entry": {"id": "test.last", "detail": True}}
+        self.write(STOCK, {"centerBegin": [begin], "centerEnd": [end]})
+        result = self.run_apply("L:omarchy.menu")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.parked()["center"], [begin, end])
+        result = self.run_apply("C:test.last", "C:test.first")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.layout()["center"], [end["entry"], begin["entry"]])
+
     def test_a_widget_moves_whole_between_the_centre_sections(self):
         result = self.run_apply("CB:omarchy.indicators", "CB:omarchy.system-update")
         self.assertEqual(result.returncode, 0, result.stderr)

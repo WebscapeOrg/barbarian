@@ -217,6 +217,20 @@ class QmlBodies(unittest.TestCase):
 
 
 class PanelActions(unittest.TestCase):
+    def test_three_section_panel_shows_parked_flanks_in_the_centre(self):
+        self.exercise("Panel.qml", "loadRows", """
+          let lmL = {}, lmR = {}, lmC = {}, lmCB = {clear() {}}, lmCE = lmCB
+          let tileMenu = {close() {}}, Qt = {callLater() {}}, focusIconCursor = () => {}
+          function fillLane(model, visible, parked) { model.parked = parked }
+          function fillWorkspaces() {}
+          function laneOrder() { return [] }
+          let parked = {centerBegin:[{entry:{id:"first"}}], centerEnd:[{entry:{id:"last"}}]}
+          loadRows('{"bar":{"layout":{}}}---BARHIDDEN---' + JSON.stringify(parked) +
+            '---WS---[]---ACTIVE---{}---SNAPS------CANRENAME------BGS------COLORS------PINS------HOOK---', "")
+          assert.equal(loadError, "")
+          assert.deepEqual(lmC.parked.map(row => row.entry.id), ["first", "last"])
+        """)
+
     def test_one_shell_handler_can_toggle_both_panels(self):
         code = {path.name: re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", path.read_text()) for path in (ROOT / "plugin").rglob("*.qml")}
         handlers = [(name, kind) for name, text in code.items() for kind in re.findall(r"\b(ShellIpc|IpcHandler)\s*\{", text)]
