@@ -1474,8 +1474,14 @@ Panel {
   }
 
   property bool desksOnTheMove: false
+  property bool rowsPending: false
+  readonly property bool rowsReady: !rowsPending && !readProc.running && !applyProc.running && loadError === ""
   function readRows() {
-    if (readProc.running) return
+    if (readProc.running || applyProc.running) {
+      rowsPending = true
+      return
+    }
+    rowsPending = false
     desksOnTheMove = reptilePanel.renumbering
     readProc.command = ["sh", "-c",
       '"$1" --recover || exit 1; ' +
@@ -1524,6 +1530,10 @@ Panel {
     stdout: StdioCollector { id: readOutput; waitForEnd: true }
     stderr: StdioCollector { id: readError; waitForEnd: true }
     onExited: function(status) {
+      if (root.rowsPending) {
+        if (root.opened) Qt.callLater(root.readRows)
+        return
+      }
       root.loadRows(readOutput.text, status === 0 ? "" : readError.text)
       Qt.callLater(root.readAgainAfterOrder)
     }
@@ -1531,6 +1541,7 @@ Panel {
 
   Process {
     id: applyProc
+    onExited: if (root.opened && root.rowsPending) Qt.callLater(root.readRows)
   }
 
   // The desk actions, one at a time in the order they were asked for (see runJob) — each
@@ -2645,6 +2656,7 @@ Panel {
       // x (PanelKeyCatcher's delete key) hides/shows the selected row — or, on a desk,
       // asks to delete it.
       onDeleteRequested: {
+        if (!root.rowsReady) return
         if (root.confirmOpen || root.bgPicking >= 0 || root.tileMenuOpen || iconDrag.busy || deskDrag.busy) return
         if (root.curLane === "W") root.requestDeleteDesk(root.cursor)
         else root.toggleHidden(root.curLane, root.cursor)
@@ -2653,6 +2665,7 @@ Panel {
       // keys follow the layout: h/l walk the row, j/k hop between rows. In the tile
       // menu, j/k walk its choices.
       onMoveRequested: function(dx, dy) {
+        if (!root.rowsReady) return
         if (root.confirmOpen) { if (dx !== 0) confirmDialog.selectedIndex = dx > 0 ? 1 : 0; return }
         if (iconDrag.busy || deskDrag.busy) return
         if (root.tileMenuOpen) { if (dy !== 0) root.menuMove(dy); return }
@@ -2669,6 +2682,7 @@ Panel {
       // icon-only mode H/L carry the tile along its row and J/K throw it to the row
       // above or below.
       onTextKey: function(t) {
+        if (!root.rowsReady) return
         if (root.confirmOpen || iconDrag.busy || deskDrag.busy) return
         if (root.bgPicking >= 0 || root.tileMenuOpen) return
         if (t === "t") { root.openThemes(); return }
@@ -2689,12 +2703,12 @@ Panel {
       // keeps them for its own text.
       Shortcut {
         sequences: ["Ctrl+Z"]
-        enabled: root.opened && !root.confirmOpen && root.wsEditing < 0
+        enabled: root.opened && root.rowsReady && !root.confirmOpen && root.wsEditing < 0
         onActivated: root.undo()
       }
       Shortcut {
         sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
-        enabled: root.opened && !root.confirmOpen && root.wsEditing < 0
+        enabled: root.opened && root.rowsReady && !root.confirmOpen && root.wsEditing < 0
         onActivated: root.redo()
       }
 
@@ -2890,6 +2904,7 @@ Panel {
         // click-away applies, Escape forgets.
         Row {
           id: modeRow
+          enabled: root.rowsReady
           visible: root.bgPicking < 0
           width: parent.width
           spacing: Style.space(10)
@@ -2964,7 +2979,7 @@ Panel {
         }
 
         Button {
-          visible: root.retryUninstalls.length > 0 && root.bgPicking < 0
+          visible: root.rowsReady && root.retryUninstalls.length > 0 && root.bgPicking < 0
           anchors.horizontalCenter: parent.horizontalCenter
           text: "Retry plugin removal"
           bordered: true
@@ -2981,6 +2996,7 @@ Panel {
 
         Row {
           id: laneRow
+          enabled: root.rowsReady
           visible: root.bgPicking < 0 && !root.iconsOnly
           width: parent.width
           spacing: Style.space(14)
@@ -3226,6 +3242,7 @@ Panel {
         // the bar, a rule between them. The shared overlay carries a dragged tile.
         Column {
           id: iconRows
+          enabled: root.rowsReady
           visible: root.bgPicking < 0 && root.iconsOnly
           width: parent.width
           spacing: 0

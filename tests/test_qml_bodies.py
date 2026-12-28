@@ -579,7 +579,7 @@ class PanelActions(unittest.TestCase):
           fs.writeFileSync(home + "/hyprctl", '#!/bin/sh\\ncase "$1" in workspaces) echo ' +
             "'" + JSON.stringify(desks) + "' ;; *) echo '{}' ;; esac\\n", {mode: 0o755})
           let bin = process.cwd() + "/plugin/bin/"
-          let readProc = {}, pickScript = bin+"ws-bg-pick", applyScript = bin+"bar-arrange-apply"
+          let readProc = {}, applyProc = {}, pickScript = bin+"ws-bg-pick", applyScript = bin+"bar-arrange-apply"
           let renumberScript = bin+"ws-renumber", reptilePanel = {}, desksOnTheMove = false
           let lmL = {}, lmR = {}, lmC = {}, lmCB = {clear() {}}, lmCE = lmCB
           let rows = [], lmW = {clear: () => rows = [], append: row => rows.push(row),
@@ -616,11 +616,49 @@ class PanelActions(unittest.TestCase):
           assert.equal(new Set(pendingOrder[2].split(",")).size, 10)
         """)
 
+    def test_reopening_during_a_bar_save_waits_and_late_reads_are_discarded(self):
+        self.exercise("Panel.qml", "readRows", """
+          let opened = true, readProc = {running:false}, applyProc = {running:true}
+          let pickScript = 'pick', applyScript = 'write', renumberScript = 'order', reptilePanel = {}
+          let rowsPending = false, desksOnTheMove, later = [], seen = []
+          let root = {get rowsPending() {return rowsPending}, opened, readRows, readAgainAfterOrder() {},
+                      loadRows(text) {seen.push(text)}}
+          let Qt = {callLater: fn => later.push(fn)}, status = 0, readOutput = {text:"old"}
+          readRows()
+          assert.equal(readProc.running, false)
+          assert.equal(rowsPending, true)
+          applyProc.running = false
+          readRows()
+          assert.equal(readProc.running, true)
+          assert.equal(rowsPending, false)
+          readRows()
+          readProc.running = false
+          handle()
+          assert.deepEqual(seen, [])
+          later.splice(0).forEach(fn => fn())
+          assert.equal(readProc.running, true)
+          readProc.running = false
+          readOutput.text = 'saved'
+          handle()
+          assert.deepEqual(seen, ['saved'])
+        """, "onExited: function(status)")
+
+    def test_a_hide_key_during_load_cannot_edit_the_previous_panel(self):
+        self.exercise("Panel.qml", "", """
+          let hidden = 0, root = {rowsReady:false, bgPicking:-1, curLane:"C", toggleHidden() {hidden++}}
+          let deskDrag = {}, iconDrag = {}
+          handle()
+          assert.equal(hidden, 0)
+          root.rowsReady = true
+          handle()
+          assert.equal(hidden, 1)
+        """, "onDeleteRequested:")
+
     def test_opening_either_panel_only_reads_the_desk_order(self):
         self.exercise("Panel.qml", "readRows", """
           let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag, reptilePanel = {renumbering: false}
           let confirmOpen, confirmAction, gestureState, changeDepth, undoNote, dirty, cancelled, motto = 0
-          let readProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move', desksOnTheMove
+          let readProc = {}, applyProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move', desksOnTheMove
           handle()
           assert.equal(readProc.command[5], 'move')
           assert.match(readProc.command[2], /"[$]2" --panel/)
@@ -654,7 +692,7 @@ class PanelActions(unittest.TestCase):
     def test_a_panel_opened_during_a_new_order_lists_the_desks_when_it_has_ended(self):
         self.exercise("Panel.qml", "readRows readAgainAfterOrder fillWorkspaces displayName", """
           let opened = true, dirty = false, gestureState = null, iconDrag = {busy: false}, desksOnTheMove = false
-          let reptilePanel = {renumbering: true}, readProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move'
+          let reptilePanel = {renumbering: true}, readProc = {}, applyProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move'
           let rows = ['old'], lmW = {clear: () => rows = [], append: row => rows.push(row.name)}
           let baseSlots, liveIds, canEditDesks, deskMerges = {2: 1}, syncDeskSlots = () => {}
           let list = names => fillWorkspaces(JSON.stringify({editable:true, desks:names.map((name, i) => ({id: i + 1, name}))}), '{}', '', {})
