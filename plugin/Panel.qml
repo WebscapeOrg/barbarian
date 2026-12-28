@@ -1554,8 +1554,14 @@ Panel {
       var job = root.currentJob
       root.currentJob = null
       Qt.callLater(root.nextJob)
-      if (status !== 0) root.say(jobError.text.trim() || "Could not complete the desk change.")
-      else if (job.success) job.success(jobOutput.text)
+      var repaintFailed = status === 79 &&
+        [root.pickScript, root.removeScript, root.restoreBgScript].includes(job.command[0])
+      if (status !== 0 && !repaintFailed) {
+        root.say(jobError.text.trim() || "Could not complete the desk change.")
+        return
+      }
+      if (job.success) job.success(jobOutput.text)
+      if (repaintFailed) root.say("Background saved, but the screen could not show it.")
     }
   }
 

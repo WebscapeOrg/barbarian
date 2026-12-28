@@ -30,8 +30,8 @@ esac
 [ -f "$IMG" ] || { echo "No such image: $IMG" >&2; exit 1; }
 
 stable="$parent/${IMG##*/}"
+picker="$(dirname "$(readlink -f "$0")")/ws-bg-pick"
 if [ "$HOW" = hide ]; then
-  picker="$(dirname "$(readlink -f "$0")")/ws-bg-pick"
   stable="$("$picker" --identity "$IMG")" || stable="$IMG"
 fi
 PINDIR="$HOME/.config/omarchy/workspace-backgrounds/$THEME"
@@ -59,7 +59,4 @@ for pin in "${pins[@]}"; do
 done
 
 # An Auto desk on screen may have been showing the image; the watcher only wakes on a switch.
-WATCHER="$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh"
-if [ -x "$WATCHER" ]; then
-  "$WATCHER" apply
-fi
+exec "$picker" --repaint

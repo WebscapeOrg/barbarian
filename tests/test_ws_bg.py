@@ -553,6 +553,20 @@ esac""")
         self.run_script(REMOVE, self.theme_bg / "2-b.jpg")
         self.assertEqual(self.hidden(), ["2-b.jpg"])
 
+    def test_failed_repaint_is_distinct_from_failed_changes_and_does_not_interrupt_undo(self):
+        image = self.theme_bg / "2-b.jpg"
+        self.stub("omarchy-shell", "exit 1")
+        for args in ([PICK, "9", image], [REMOVE, image], [RESTORE, image, "9", "2"]):
+            with self.subTest(command=args[0].name):
+                result = subprocess.run(args, capture_output=True, text=True, env=self.env())
+                self.assertEqual(result.returncode, 79)
+                self.assertIn("background", result.stderr)
+                if args[0] == REMOVE:
+                    self.assertIn("unpinned ws9", result.stdout)
+        self.assertIsNone(self.hidden())
+        self.assertTrue((self.pins / "ws2.jpg").is_file())
+        self.assertTrue((self.pins / "ws9.jpg").is_file())
+
     def test_restore_unhides_and_pins_the_desks_again(self):
         self.pin(2, self.theme_bg / "2-b.jpg")
         self.run_script(REMOVE, self.theme_bg / "2-b.jpg")

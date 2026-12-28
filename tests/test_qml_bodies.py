@@ -810,6 +810,21 @@ class PanelActions(unittest.TestCase):
         """)
 
 
+    def test_a_saved_wallpaper_change_has_undo_even_when_painting_fails(self):
+        self.exercise("Panel.qml", "", """
+          let jobs = [], notes = [], jobOutput = {text:"unpinned ws2"}, jobError = {text:"paint failed"}
+          let Qt = {callLater() {}}, root = {say: text => notes.push(text),
+            pickScript:"pick", removeScript:"remove", restoreBgScript:"restore"}
+          for (let result of [79, 1]) {
+            root.currentJob = {command:["remove","image"], success: output => jobs.push(output)}
+            status = result
+            handle()
+          }
+          assert.deepEqual(jobs, ["unpinned ws2"])
+          assert.equal(notes.length, 2)
+          assert.match(notes[0], /saved/i)
+        """, "id: jobError; waitForEnd: true }\n    onExited: function(status)")
+
     def test_background_removal_uses_confirmed_pins_and_preserves_history_on_failure(self):
         self.exercise("Panel.qml", "bgRemove applyBgRemove applyBgRestore", """
           let path = 'picture', bgThemeList = [path], bgPicking = 1, bgPickingPin = 'stable'

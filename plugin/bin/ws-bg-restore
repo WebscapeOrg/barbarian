@@ -39,11 +39,8 @@ case "$(realpath -- "${IMG%/*}")" in
 esac
 
 for n in "$@"; do
-  "$HERE/ws-bg-pick" "$n" "$IMG"
+  "$HERE/ws-bg-pick" "$n" "$IMG" --defer-repaint
 done
 
 # The desk on screen may be an Auto desk that goes back to this image.
-WATCHER="$HOME/.config/omarchy/workspace-backgrounds/per-workspace-wallpaper.sh"
-if [ -x "$WATCHER" ]; then
-  "$WATCHER" apply
-fi
+exec "$HERE/ws-bg-pick" --repaint

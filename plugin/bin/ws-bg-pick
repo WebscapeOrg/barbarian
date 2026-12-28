@@ -58,7 +58,14 @@ list_pins() {
   done
 }
 
+repaint() {
+  if [ -x "$WATCHER" ] && ! "$WATCHER" apply "$@"; then
+    exit 79
+  fi
+}
+
 case "${1:-}" in
+  --repaint) repaint; exit 0 ;;
   --pins) list_pins; exit 0 ;;
   --identity) identity "${2:?}" stable; printf '%s\n' "$stable"; exit 0 ;;
   ''|*[!0-9]*) echo "Expected a workspace number." >&2; exit 1 ;;
@@ -118,6 +125,7 @@ for pin in "$PINDIR/ws$N".*; do
   if [[ -L "$pin" && "$pin" != "$chosen" ]]; then unlink -- "$pin"; fi
 done
 
+if [[ ${3:-} == --defer-repaint ]]; then exit 0; fi
 active="$(hyprctl activeworkspace -j 2>/dev/null | grep -oP '"id":\s*\K[0-9]+' | head -1 || true)"
 [ "$active" = "$N" ] || exit 0
-if [ -x "$WATCHER" ]; then exec "$WATCHER" apply "$N"; fi
+repaint "$N"
