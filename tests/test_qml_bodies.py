@@ -460,6 +460,47 @@ class PanelActions(unittest.TestCase):
         """)
 
 
+    def test_save_undo_and_redo_wait_for_the_recording_to_be_restored(self):
+        self.exercise("Panel.qml", "wsSave record pushUndo undo redo", """
+          let done, notes = [], undoStack = [], redoStack = [], saved = false
+          let iconDrag = {}, deskDrag = {}, gestureState, currentJob, jobs = [], tileMenuOpen = false
+          let snapDir = "snap", stashScript = "stash", reptilePanel = {clearDirty() {}}
+          let lmW = {get: () => ({name: "Studio", hasSnap: false})}, rowForWs = () => 0
+          let runJob = (_, callback) => done = callback, say = text => notes.push(text)
+          let setHasSnap = (_, on) => saved = on
+          wsSave(1)
+          done()
+          undo()
+          assert.equal(saved, true)
+          assert.equal(undoStack.length, 1)
+          assert.equal(redoStack.length, 0)
+          assert.deepEqual(notes, [])
+          done()
+          assert.equal(saved, false)
+          assert.equal(undoStack.length, 0)
+          assert.equal(redoStack.length, 1)
+          redo()
+          assert.equal(redoStack.length, 1)
+          assert.equal(notes.length, 1)
+          done()
+          assert.equal(saved, true)
+          assert.equal(redoStack.length, 0)
+          assert.equal(notes.length, 2)
+        """)
+
+    def test_menu_actions_keep_their_row_until_the_menu_closes(self):
+        self.exercise("Panel.qml", "undo redo", """
+          let iconDrag = {}, deskDrag = {}, gestureState, currentJob, jobs = [], tileMenuOpen = true
+          let undoStack = [{label:"move", state:"one"}], redoStack = [{label:"move", state:"two"}]
+          let restored = [], restoreStaged = item => restored.push(item), captureStaged = () => "now", say = () => {}
+          undo()
+          redo()
+          assert.deepEqual(restored, [])
+          tileMenuOpen = false
+          undo()
+          assert.deepEqual(restored, ["one"])
+        """)
+
     def test_drag_alone_applies_once_on_close_and_a_round_trip_preserves_dirty(self):
         self.exercise("Panel.qml", "beginGesture endGesture change stagedKey moveItem moveDesk", """
           let opened = false, cancelled = false, canEditDesks = true, iconsOnly = false, loadError = ''
@@ -631,6 +672,7 @@ class PanelActions(unittest.TestCase):
           fs.writeFileSync(home + "/hyprctl", '#!/bin/sh\\ncase "$1" in workspaces) echo ' +
             "'" + JSON.stringify(desks) + "' ;; *) echo '{}' ;; esac\\n", {mode: 0o755})
           let bin = process.cwd() + "/plugin/bin/"
+          let currentJob = null, jobs = []
           let readProc = {}, applyProc = {}, pickScript = bin+"ws-bg-pick", applyScript = bin+"bar-arrange-apply"
           let renumberScript = bin+"ws-renumber", reptilePanel = {}, desksOnTheMove = false
           let lmL = {}, lmR = {}, lmC = {}, lmCB = {clear() {}}, lmCE = lmCB
@@ -669,6 +711,19 @@ class PanelActions(unittest.TestCase):
           assert.deepEqual(pendingOrder.slice(3,5), ["--slots", deskSlots.join(",")])
         """)
 
+    def test_declined_desk_move_announces_only_the_reason(self):
+        self.exercise("Panel.qml", "moveDesk", """
+          const rows = [{name:"Studio"}, {name:"Workshop"}]
+          const lmW = {count:2, get:index => rows[index],
+            move:(from,to) => rows.splice(to,0,rows.splice(from,1)[0])}
+          let canEditDesks = true, syncDeskSlots = () => false, change = (_, mutate) => mutate()
+          let deskLimitNote = "No room", notes = [], say = text => notes.push(text)
+          let keyCatcher = {Accessible:{announce:say}}, Accessible = {}
+          moveDesk(0,1)
+          assert.equal(rows[0].name,"Studio")
+          assert.deepEqual(notes, ["No room"])
+        """)
+
     def test_deleting_a_desk_cannot_invalidate_the_preview_or_empty_a_screen(self):
         self.exercise("Panel.qml", "mergeTargetFor deleteDesk syncDeskSlots deskPlan canDeleteDesk", """
           const baseSlots = [1,2,11,12,13,14,15,16,17,18,19,20], liveIds = baseSlots
@@ -692,9 +747,28 @@ class PanelActions(unittest.TestCase):
           assert.equal(deskSlots.length, rows.length)
         """)
 
+    def test_a_reopened_panel_waits_for_the_previous_rename_and_other_queued_jobs(self):
+        self.exercise("Panel.qml", "readRows nextJob", """
+          let currentJob = {command:["rename"]}, jobs = [{command:["pin"]}], jobProc = {}
+          let readProc = {}, applyProc = {}, pendingOrder = [], opened = true, rowsPending = false
+          let desksOnTheMove, reptilePanel = {}, pickScript, applyScript, renumberScript
+          readRows()
+          assert.ok(rowsPending)
+          assert.ok(!readProc.running)
+          currentJob = null
+          nextJob()
+          assert.deepEqual(jobProc.command, ["pin"])
+          assert.ok(!readProc.running)
+          currentJob = null
+          nextJob()
+          assert.equal(readProc.running, true)
+          assert.equal(rowsPending, false)
+        """)
+
     def test_reopening_during_a_bar_save_waits_and_late_reads_are_discarded(self):
         self.exercise("Panel.qml", "readRows", """
           let opened = true, readProc = {running:false}, applyProc = {running:true}
+          let currentJob = null, jobs = []
           let pickScript = 'pick', applyScript = 'write', renumberScript = 'order', reptilePanel = {}
           let rowsPending = false, desksOnTheMove, later = [], seen = []
           let root = {get rowsPending() {return rowsPending}, opened, readRows, readAgainAfterOrder() {},
@@ -734,6 +808,7 @@ class PanelActions(unittest.TestCase):
         self.exercise("Panel.qml", "readRows", """
           let opened = true, iconDrag = {reset() {}}, deskDrag = iconDrag, reptilePanel = {renumbering: false}
           let bgPicking = 3, wsEditing = 2, tileMenuOpen = true, tileMenu = {close() {tileMenuOpen = false}}
+          let currentJob = null, jobs = []
           let confirmOpen, confirmAction, gestureState, changeDepth, undoNote, dirty, cancelled, motto = 0
           let readProc = {}, applyProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move', desksOnTheMove
           handle()
@@ -773,6 +848,7 @@ class PanelActions(unittest.TestCase):
         self.exercise("Panel.qml", "readRows readAgainAfterOrder fillWorkspaces displayName", """
           let opened = true, dirty = false, gestureState = null, iconDrag = {busy: false}, desksOnTheMove = false
           let reptilePanel = {renumbering: true}, readProc = {}, applyProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move'
+          let currentJob = null, jobs = []
           let rows = ['old'], lmW = {clear: () => rows = [], append: row => rows.push(row.name)}
           let baseSlots, liveIds, canEditDesks, deskMerges = {2: 1}, syncDeskSlots = () => {}
           let list = names => fillWorkspaces(JSON.stringify({editable:true, desks:names.map((name, i) => ({id: i + 1, name}))}), '{}', '', {})
@@ -824,13 +900,12 @@ class PanelActions(unittest.TestCase):
           let rowForWs = number => number === 3 ? 0 : -1
           let lmW = {get: () => desk, setProperty: (_,key,value) => desk[key] = value}
           let runJob = (command, confirm) => finish = confirm
-          let record = (label, undo, redo, deferred) => history = {label, undo, redo, deferred}
+          let record = (label, undo, redo) => history = {label, undo, redo}
           wsRename(3, "Workshop")
           assert.equal(desk.name, "Studio")
           assert.equal(history, undefined)
           finish()
           assert.equal(desk.name, "Workshop")
-          assert.equal(history.deferred, true)
           let done = false
           history.undo(() => done = true)
           assert.equal(desk.name, "Workshop")

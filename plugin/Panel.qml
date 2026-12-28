@@ -467,15 +467,15 @@ Panel {
 
   // A change that has already happened outside the panel, with the actions that reverse and
   // repeat it.
-  function record(label, undoFn, redoFn, deferred) {
-    pushUndo({ label: label, undo: undoFn, redo: redoFn, deferred: deferred })
+  function record(label, undoFn, redoFn) {
+    pushUndo({ label: label, undo: undoFn, redo: redoFn })
   }
 
   function undo() {
-    if (iconDrag.busy || deskDrag.busy || gestureState || currentJob || jobs.length) return
+    if (tileMenuOpen || iconDrag.busy || deskDrag.busy || gestureState || currentJob || jobs.length) return
     if (undoStack.length === 0) { say("Nothing to undo"); return }
     var entry = undoStack[undoStack.length - 1]
-    if (entry.deferred) {
+    if (!entry.state) {
       entry.undo(function() {
         undoStack = undoStack.filter(function(item) { return item !== entry })
         redoStack = redoStack.concat([entry])
@@ -484,22 +484,18 @@ Panel {
       return
     }
     undoStack = undoStack.slice(0, -1)
-    if (entry.state) {
-      var now = captureStaged()
-      restoreStaged(entry.state)
-      entry = { label: entry.label, state: now }
-    } else {
-      entry.undo()
-    }
+    var now = captureStaged()
+    restoreStaged(entry.state)
+    entry = { label: entry.label, state: now }
     redoStack = redoStack.concat([entry])
     say("Undone: " + entry.label)
   }
 
   function redo() {
-    if (iconDrag.busy || deskDrag.busy || gestureState || currentJob || jobs.length) return
+    if (tileMenuOpen || iconDrag.busy || deskDrag.busy || gestureState || currentJob || jobs.length) return
     if (redoStack.length === 0) { say("Nothing to redo"); return }
     var entry = redoStack[redoStack.length - 1]
-    if (entry.deferred) {
+    if (!entry.state) {
       entry.redo(function() {
         redoStack = redoStack.filter(function(item) { return item !== entry })
         undoStack = undoStack.concat([entry])
@@ -508,13 +504,9 @@ Panel {
       return
     }
     redoStack = redoStack.slice(0, -1)
-    if (entry.state) {
-      var now = captureStaged()
-      restoreStaged(entry.state)
-      entry = { label: entry.label, state: now }
-    } else {
-      entry.redo()
-    }
+    var now = captureStaged()
+    restoreStaged(entry.state)
+    entry = { label: entry.label, state: now }
     undoStack = undoStack.concat([entry])
     say("Redone: " + entry.label)
   }
@@ -544,6 +536,7 @@ Panel {
         Quickshell.execDetached(pendingOrder)
         pendingOrder = []
       }
+      if (opened && rowsPending) readRows()
       return
     }
     currentJob = jobs[0]
@@ -872,8 +865,8 @@ Panel {
       }
       wsEditing = -1
       if (curLane === "W") cursor = to
+      keyCatcher.Accessible.announce(name + ", workspace " + (to + 1) + " of " + lmW.count, Accessible.Polite)
     })
-    keyCatcher.Accessible.announce(name + ", workspace " + (to + 1) + " of " + lmW.count, Accessible.Polite)
   }
 
   // Where a deleted desk's windows go: the desk before it in the new order, or the one after
@@ -1049,12 +1042,12 @@ Panel {
       reptilePanel.clearDirty(n)
       setHasSnap(n, true)
       record("Save layout of " + name,
-        function() {
+        function(done) {
           runJob(["sh", "-c", '"$0" save "$1" "$2" && "$0" put "$3" "$1"', stashScript, file,
-                  key + "-after", key + "-before"], function() { setHasSnap(n, had) })
+                  key + "-after", key + "-before"], function() { setHasSnap(n, had); done() })
         },
-        function() {
-          runJob([stashScript, "put", key + "-after", file], function() { setHasSnap(n, true) })
+        function(done) {
+          runJob([stashScript, "put", key + "-after", file], function() { setHasSnap(n, true); done() })
         })
     })
   }
@@ -1078,7 +1071,7 @@ Panel {
     applyRename(n, name, function(before, shown) {
       record("Rename " + shown,
         function(done) { applyRename(n, before, done) },
-        function(done) { applyRename(n, name, done) }, true)
+        function(done) { applyRename(n, name, done) })
     })
   }
 
@@ -1108,7 +1101,7 @@ Panel {
     applyPin(n, path, function() {
       record("Background of " + name,
         function(done) { applyPin(n, before || "default", done) },
-        function(done) { applyPin(n, path, done) }, true)
+        function(done) { applyPin(n, path, done) })
     })
     bgPicking = -1
   }
@@ -1145,7 +1138,7 @@ Panel {
     applyBgRemove(path, function(desks) {
       record(String(path).indexOf(userBgDir) === 0 ? "Remove a background image" : "Hide a background image",
         function(done) { applyBgRestore(path, desks, done) },
-        function(done) { applyBgRemove(path, done) }, true)
+        function(done) { applyBgRemove(path, done) })
     })
   }
 
@@ -1472,7 +1465,7 @@ Panel {
   property bool rowsPending: false
   readonly property bool rowsReady: !rowsPending && !readProc.running && !applyProc.running && loadError === ""
   function readRows() {
-    if (readProc.running || applyProc.running) {
+    if (readProc.running || applyProc.running || currentJob || jobs.length) {
       rowsPending = true
       return
     }
