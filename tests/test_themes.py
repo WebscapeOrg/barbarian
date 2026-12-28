@@ -97,6 +97,18 @@ class Themes(unittest.TestCase):
                 self.assertEqual(self.hidden.read_text(), contents)
                 self.assertEqual(result.stdout, "")
 
+    def test_failed_previews_leave_the_theme_and_stock_fallback_available(self):
+        for slug in ("paper", "stone"):
+            directory = self.user / slug
+            directory.mkdir()
+            (directory / "preview.png").symlink_to("preview.png")
+        original = self.stock / "paper/preview.jpg"
+        original.parent.mkdir()
+        original.touch()
+        listing = self.listing()
+        self.assertEqual(listing["paper"]["preview"], str(original))
+        self.assertEqual(listing["stone"]["preview"], "")
+
     def test_listing_resolves_previews_without_launching_commands_per_theme(self):
         for command in ("find", "sed", "grep"):
             self.stub(command, 'echo called >> "$HOME/calls"\nexec /usr/bin/' + command + ' "$@"')

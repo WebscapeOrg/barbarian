@@ -97,6 +97,13 @@ def entries(folder):
 
 
 def preview(folder):
+    try:
+        return find_picture(folder)
+    except OSError:
+        return ""
+
+
+def find_picture(folder):
     files = {entry.name.lower(): entry.path for entry in entries(folder) if entry.is_file()}
     for extension in extensions:
         name = "preview." + extension

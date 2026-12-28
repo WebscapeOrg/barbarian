@@ -735,6 +735,30 @@ class Omarchy45Repair(WallpaperFiles):
         log = self.wsbg / "repair-log"
         self.assertFalse(log.exists() and "ws2.jpg" in log.read_text())
 
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses file read permissions")
+    def test_repair_never_truncates_a_list_it_cannot_read(self):
+        hidden = self.pins / "hidden-images"
+        hidden.write_text("2-b.jpg\n")
+        hidden.chmod(0o200)
+        result = subprocess.run([self.wsbg / ENGINE.name, "apply", "1"], env=self.env(),
+                                capture_output=True, text=True)
+        hidden.chmod(0o600)
+        self.assertEqual(hidden.read_text(), "2-b.jpg\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("hidden-images", result.stderr)
+
+    def test_repair_keeps_the_old_list_if_replacing_a_renamed_image_fails(self):
+        hidden = self.pins / "hidden-images"
+        hidden.write_text("2-b.jpg\n")
+        draw(self.shipped / "2-b.webp")
+        (self.theme_bg / "2-b.jpg").unlink()
+        self.stub("mv", "exit 1")
+        result = subprocess.run([self.wsbg / ENGINE.name, "apply", "1"], env=self.env(),
+                                capture_output=True, text=True)
+        self.assertEqual(hidden.read_text(), "2-b.jpg\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("hidden-images", result.stderr)
+
     def test_a_hidden_images_file_without_a_trailing_newline_survives_the_repair(self):
         draw(self.shipped / "2-b.webp")
         (self.theme_bg / "2-b.jpg").unlink()

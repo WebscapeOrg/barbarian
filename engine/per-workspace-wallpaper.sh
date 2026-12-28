@@ -100,8 +100,10 @@ repair_pin() { # <pin file> <theme name>
 }
 
 repair_hidden_images() {
-  local theme="$1" file="$2" name stem base extension replaced=""
+  local theme="$1" file="$2" name stem base extension original temporary replaced=""
   [ -f "$file" ] || return 0
+  original="$(cat -- "$file")" || return 1
+  [ -n "$original" ] || return 0
   while IFS= read -r name || [ -n "$name" ]; do
     [ -n "$name" ] || continue
     if [[ "$theme" == "$(cat "$STATE/theme.name")" && -f "$STATE/theme/backgrounds/$name" ]]; then
@@ -120,8 +122,14 @@ repair_hidden_images() {
       done
     done
     replaced+="$name"$'\n'
-  done < "$file"
-  printf '%s' "$replaced" > "$file"
+  done <<< "$original"
+  [ "$replaced" != "$original"$'\n' ] || return 0
+  temporary="$(mktemp "$file.XXXXXX")" || return 1
+  if printf '%s' "$replaced" > "$temporary" && mv -fT -- "$temporary" "$file"; then
+    return 0
+  fi
+  rm -f -- "$temporary"
+  return 1
 }
 
 repair_pins() {
@@ -134,7 +142,10 @@ repair_pins() {
       [ -L "$pin" ] || continue
       repair_pin "$pin" "$theme"
     done
-    repair_hidden_images "$theme" "$theme_dir/hidden-images"
+    if ! repair_hidden_images "$theme" "$theme_dir/hidden-images"; then
+      printf 'Could not update %s\n' "$theme_dir/hidden-images" >&2
+      return 1
+    fi
   done
   # A universal hand-dropped blanket (all.<ext> at the top level) is repaired against the
   # current theme, the one whose images it stands in for.
@@ -330,7 +341,7 @@ paint_active_desk() { # [desk]: only while that desk is on screen
 # moving a pin, because the watcher half below only wakes on workspace SWITCHES. Same
 # rules, same code — the resolution logic lives only here.
 if [ "${1:-}" = "apply" ]; then
-  repair_pins
+  repair_pins || exit 1
   in_turn paint_active_desk "${2:-}"
   exit $?
 fi
