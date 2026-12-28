@@ -11,6 +11,7 @@ import importlib.util
 import contextlib
 from importlib.machinery import SourceFileLoader
 import io
+import copy
 import json
 import os
 import pathlib
@@ -774,7 +775,7 @@ class Reseat(unittest.TestCase):
                                  "size": [400, 800], "floating": False})
 
     def test_interrupted_rebuild_and_reseat_only_retile_the_original_tiles(self):
-        for operation in (engine.rebuild, engine._reseat_walk):
+        for operation in (engine.rebuild, engine.set_down):
             for failure in ("second float", "first tile", "timeout"):
                 with self.subTest(operation=operation.__name__, failure=failure):
                     self.assert_interrupted_recovery(operation, failure)
@@ -800,8 +801,8 @@ class Reseat(unittest.TestCase):
 
         steps = [{"win": self.windows[0], "after": None}]
         args = [4, steps, {0: self.windows[0]}]
-        if operation == engine._reseat_walk:
-            args.append(None)
+        if operation == engine.set_down:
+            args = [4, self.windows, [(self.windows[0], None, None, None)], None]
         with mock.patch.object(engine, "tiled_on", return_value=self.windows), \
              mock.patch.object(engine, "on_ws", return_value=self.windows + [guest]), \
              mock.patch.object(engine, "dispatch", side_effect=dispatch), \
@@ -814,11 +815,32 @@ class Reseat(unittest.TestCase):
         ratio.assert_called_with(1.2)
         self.assertIn('hl.dsp.layout("preselect x")', commands)
 
+    def test_interrupted_single_move_only_recovers_the_newcomer(self):
+        resident, newcomer, other = self.windows
+        commands = []
+
+        def dispatch(command):
+            commands.append(command)
+            if "preselect r" in command:
+                raise OSError("interrupted")
+
+        with mock.patch.object(engine, "tiled_on", return_value=[resident, other]), \
+             mock.patch.object(engine, "focus_window", return_value=True), \
+             mock.patch.object(engine, "dispatch", side_effect=dispatch), \
+             mock.patch.object(engine, "default_split_ratio", return_value=1.2), \
+             mock.patch.object(engine, "set_default_split_ratio") as ratio, \
+             self.assertRaisesRegex(OSError, "interrupted"):
+            engine.set_down(4, [newcomer], [(newcomer, resident, "r", 0.4)], None)
+        self.assertEqual([command.split("address:")[1].split('"')[0] for command in commands
+                          if "window.float" in command], [newcomer["address"]] * 2)
+        self.assertIn('hl.dsp.layout("preselect x")', commands)
+        ratio.assert_called_with(1.2)
+
     def record_at(self, path):
         pathlib.Path(path).write_text(json.dumps(self.record))
 
     def run_reseat(self, klass, ws=4, active=4, enabled=True, focus_holds=True, initial_focus="",
-                   floaters=None, size_gaps=False):
+                   floaters=None, size_gaps=()):
         dispatched, opened = [], []
         focused = {"address": initial_focus}
         path = str(self.snap / f"ws{ws}.json")
@@ -875,13 +897,50 @@ class Reseat(unittest.TestCase):
 
     def test_a_missing_recorded_window_is_stepped_over_not_opened(self):
         # To Do is mid-restart: only Mail and Calendar are present, in the wrong order.
-        self.windows = [self.windows[0], self.windows[2]]
+        self.windows = [dict(self.windows[0], at=[500, 0]), dict(self.windows[2], at=[0, 0])]
         result, dispatched, opened = self.run_reseat("magpie-calendar")
         self.assertEqual(result, 0)
         self.assertEqual(opened, [])
         self.assertFalse([c for c in dispatched if "close" in c])
         unfloats = [c for c in dispatched if 'float' in c and 'disable' in c]
         self.assertEqual(len(unfloats), 2)   # the two present windows, not a placeholder
+
+    def two_of_three(self, *windows):
+        """A desk recorded as an editor beside two terminals, one above the other, with only some of them open."""
+        def recorded(name, after, side, at, size):
+            return {"class": name, "title": name, "launch": name, "after": after, "side": side,
+                    "share": 0.5 if side else None, "at": at, "size": size}
+        self.record["windows"] = [recorded("editor", None, None, [0, 0], [1260, 1388]),
+                                  recorded("terminal", 0, "r", [1274, 0], [1260, 687]),
+                                  recorded("terminal", 1, "d", [1274, 701], [1260, 687])]
+        self.windows = [{"class": name, "title": name, "address": address, "at": at, "size": size, "floating": False}
+                        for name, address, at, size in windows]
+
+    def test_windows_that_stand_right_are_left_alone_while_another_is_missing(self):
+        self.two_of_three(("editor", "0x1", [0, 0], [1260, 1388]), ("terminal", "0x2", [1274, 0], [1260, 1388]))
+        result, dispatched, opened = self.run_reseat("terminal", initial_focus="0x2")
+        self.assertEqual((result, dispatched, opened), (0, [], []))
+        self.assertFalse(pathlib.Path(self.tmp.name, ".reseat-4").exists())
+
+    def test_the_place_beside_a_missing_window_closes_up(self):
+        """Without the upper terminal the lower one stands beside the editor, and without the editor the
+        terminals stand one above the other: that is right, and a walk that starts from wrong places leads there."""
+        def seated(dispatched):
+            return [c for c in dispatched if "preselect" in c or 'action = "disable"' in c]
+        lower = {"class": "terminal", "title": "lower", "address": "0x3", "floating": False}
+        self.two_of_three(("editor", "0x1", [0, 0], [1260, 1388]), ("terminal", "0x2", [1274, 0], [1260, 1388]))
+        self.record["windows"][1]["class"] = "browser"
+        self.assertEqual(self.run_reseat("terminal")[1], [])
+        self.windows[1].update(at=[0, 1400])
+        moves = seated(self.run_reseat("terminal")[1])
+        self.assertEqual(["0x1" in moves[0], moves[1], "0x2" in moves[2]], [True, 'hl.dsp.layout("preselect r")', True])
+        pathlib.Path(self.tmp.name, ".reseat-4").unlink()
+        self.two_of_three(("terminal", "0x2", [0, 0], [2534, 687]))
+        self.windows.append(dict(lower, at=[0, 701], size=[2534, 687]))
+        self.assertEqual(self.run_reseat("terminal")[1], [])
+        self.windows[1].update(at=[1274, 0])
+        moves = seated(self.run_reseat("terminal")[1])
+        self.assertEqual(["0x2" in moves[0], moves[1], "0x3" in moves[2]], [True, 'hl.dsp.layout("preselect d")', True])
 
     def test_a_desk_that_is_not_active_is_left_alone(self):
         result, dispatched, opened = self.run_reseat("omamail", active=2)
@@ -969,7 +1028,7 @@ class Reseat(unittest.TestCase):
         self.assertIn("0x3", focuses[-1])
 
     def test_an_arranged_desk_with_drifted_splits_only_nudges_and_refocuses(self):
-        result, dispatched, opened = self.run_reseat("omamail", size_gaps=True,
+        result, dispatched, opened = self.run_reseat("omamail", size_gaps=[(1, 0.5, 0.6)],
                                                      initial_focus="0x3")
         self.assertEqual(result, 0)
         self.assertEqual(opened, [])
@@ -1013,6 +1072,251 @@ class Reseat(unittest.TestCase):
         result, dispatched, opened = self.run_reseat("omamail", focus_holds=True)
         self.assertEqual(result, 0)
         self.assertTrue([c for c in dispatched if "preselect r" in c])
+
+
+class PaperDesk:
+    """A dwindle desk that does what the engine's commands ask: a tiled window splits the cell of the focused one."""
+
+    def __init__(self, tree, focused, floating=()):
+        self.tree, self.focused, self.floating = copy.deepcopy(tree), focused, list(floating)
+        self.ratio, self.side, self.lifted, self.nudged = 1.0, None, [], 0
+
+    def places(self, node=None, at=(0, 0), size=(2560, 1400)):
+        node = node or self.tree
+        if node is None:
+            return []
+        if node[0] == "leaf":
+            return [dict(node[1], at=list(at), size=list(size), floating=False)]
+        axis = 0 if node[0] == "v" else 1
+        first, second, further = list(size), list(size), list(at)
+        first[axis] = round(size[axis] * node[3])
+        second[axis] -= first[axis]
+        further[axis] += first[axis]
+        return self.places(node[1], at, first) + self.places(node[2], further, second)
+
+    def windows(self, ws=None):
+        return self.places() + self.floating
+
+    def float(self, address):
+        window = next(c for c in self.places() if c["address"] == address)
+        self.tree = without(self.tree, window)
+        self.floating.append(dict(window, floating=True))
+        self.lifted.append(address)
+
+    def tile(self, address):
+        window = next((c for c in self.floating if c["address"] == address), None)
+        if window is None:
+            return
+        self.floating.remove(window)
+        side, self.side = self.side, None
+        leaves = engine._leaf_nodes(self.tree)
+        if not leaves:
+            self.tree = ["leaf", window]
+            return
+        cell = next((n for n in leaves if n[1]["address"] == self.focused), leaves[-1])
+        width, height = next(c["size"] for c in self.places() if c["address"] == cell[1]["address"])
+        side = side or ("r" if width > height else "d")
+        old, new = ["leaf", cell[1]], ["leaf", window]
+        cell[:] = ["v" if side in "lr" else "h", *((old, new) if side in "rd" else (new, old)), self.ratio / 2]
+
+    def dispatch(self, command):
+        address = command.split("address:")[-1].split('"')[0]
+        if "window.float" in command:
+            (self.float if '"enable"' in command else self.tile)(address)
+        elif "dsp.focus" in command:
+            self.focused = address
+        elif "preselect" in command:
+            self.side = command.split("preselect ")[1][0]
+        elif "window.resize" in command:
+            self.nudged += 1
+            wide, high = (int(part.split("= ")[1]) for part in command.split("{ ")[1].split(",")[:2])
+            self.resize(self.tree, 0 if wide else 1, wide or high)
+        else:
+            raise AssertionError(command)
+
+    def resize(self, node, axis, delta):
+        """The nearest split of that direction above the focused window moves. True once one has."""
+        if node[0] == "leaf":
+            return False
+        side = next((n for n in node[1:3] if self.focused in [c["address"] for c in engine.leaves(n)]), None)
+        if side is None:
+            return False
+        if self.resize(side, axis, delta):
+            return True
+        if node[0] == "vh"[axis]:
+            inside = {c["address"] for c in engine.leaves(node)}
+            low, high = engine.extent([c for c in self.places() if c["address"] in inside], axis)
+            node[3] = min(max(node[3] + delta / (high - low), 0.05), 0.95)
+            return True
+        return False
+
+    def open(self, window):
+        self.floating.append(dict(window, floating=True))
+        self.tile(window["address"])
+        self.focused = window["address"]
+
+    def set_ratio(self, ratio):
+        self.ratio = min(max(ratio, 0.1), 1.9)
+
+
+def without(tree, window):
+    return engine.prune(tree, lambda c: c["address"] != window["address"])
+
+
+class SeatingOnPaper(unittest.TestCase):
+    """What a desk looks like after a reseat, for every shape of up to four windows."""
+
+    def shapes(self, windows):
+        if len(windows) == 1:
+            yield ["leaf", windows[0]]
+        for cut in range(1, len(windows)):
+            for kind, share in (("v", 0.6), ("h", 0.4)):
+                for first in self.shapes(windows[:cut]):
+                    for second in self.shapes(windows[cut:]):
+                        yield copy.deepcopy([kind, first, second, share])
+
+    def reseat(self, recorded, desk, klass):
+        def wait_until(ready, seconds):
+            self.assertTrue(ready())
+            return True
+
+        with tempfile.TemporaryDirectory(prefix="barbarian-paper-") as folder:
+            windows = [{"class": s["win"]["class"], "title": s["win"]["title"], "after": s["after"], "side": s["side"],
+                        "share": s["share"]} for s in engine.steps_from_tree(recorded)]
+            pathlib.Path(folder, "ws1.json").write_text(json.dumps({"workspace": 1, "format": 2, "windows": windows}))
+            with mock.patch.multiple(
+                    engine, SNAP_DIR=folder, active_ws=lambda: 1, tiled_on=lambda ws: desk.places(), on_ws=desk.windows,
+                    floating_on=lambda ws: list(desk.floating), dispatch=desk.dispatch, default_split_ratio=lambda: 1.0,
+                    set_default_split_ratio=desk.set_ratio, wait_until=wait_until,
+                    sh=lambda command: json.dumps({"address": desk.focused})), \
+                 mock.patch.object(engine.features, "enabled", return_value=True):
+                self.assertEqual(engine.reseat(1, klass), 0)
+        self.assertEqual(desk.ratio, 1.0)
+
+    def picture(self, tree):
+        """Which window covers which part of the desk, in steps of a hundredth, whatever was split first."""
+        return sorted((c["title"], *(round(n / 25.6) for n in (c["at"][0], c["size"][0])),
+                       *(round(n / 14) for n in (c["at"][1], c["size"][1]))) for c in PaperDesk(tree, None).places())
+
+    def windows(self, names):
+        return [{"class": name[0], "title": name, "address": f"0x{i}"} for i, name in enumerate(names)]
+
+    def beside_one(self, tree, window):
+        if tree[0] == "leaf":
+            return False
+        _, first, second, _ = tree
+        if first[0] == second[0] == "leaf":
+            return window in (first[1], second[1])
+        return self.beside_one(first, window) or self.beside_one(second, window)
+
+    def as_a_desk_reads(self, tree):
+        """Two rows of two are read as two columns when their edges meet."""
+        rows_of_two = tree[0] == "h" and tree[1][0] == tree[2][0] == "v"
+        return engine.as_split_tree_reads(tree) == tree and not rows_of_two
+
+    def test_a_newcomer_is_seated_and_windows_that_stood_right_never_leave_their_tiles(self):
+        moved_alone = nudged_after = 0
+        for names in ("ab", "abc", "abcd"):
+            windows = self.windows(names)
+            for recorded in self.shapes(windows):
+                for newcomer in windows:
+                    before = without(recorded, newcomer)
+                    for focused in engine.leaves(before):
+                        desk = PaperDesk(before, focused["address"])
+                        desk.open(newcomer)
+                        self.reseat(recorded, desk, newcomer["class"])
+                        self.assertEqual(self.picture(desk.tree), self.picture(recorded))
+                        self.assertEqual((desk.focused, desk.floating), (newcomer["address"], []))
+                        if self.beside_one(recorded, newcomer) and all(map(self.as_a_desk_reads, (recorded, before))):
+                            self.assertIn(desk.lifted, ([], [newcomer["address"]]))
+                            moved_alone += len(desk.lifted)
+                            nudged_after += bool(desk.lifted and desk.nudged)
+        self.assertGreater(moved_alone, 100)
+        self.assertLess(nudged_after, 5)
+
+    def test_windows_that_stand_wrong_are_all_seated(self):
+        windows = self.windows("abcc")
+        for recorded in list(self.shapes(windows))[::3]:
+            for wrong in list(self.shapes(windows[::-1]))[::7]:
+                desk = PaperDesk(wrong, windows[0]["address"])
+                self.reseat(recorded, desk, "c")
+                self.assertEqual(self.picture(desk.tree), self.picture(recorded))
+                self.assertEqual(len(desk.lifted), len(set(desk.lifted)))
+
+    def test_a_missing_window_leaves_its_room_to_its_neighbours(self):
+        windows = self.windows("abcd")
+        for recorded in self.shapes(windows):
+            for missing in windows:
+                desk = PaperDesk(without(recorded, missing), windows[0]["address"])
+                expected = self.picture(desk.tree)
+                self.reseat(recorded, desk, "cd"[missing["class"] == "c"])
+                self.assertEqual((self.picture(desk.tree), desk.lifted), (expected, []))
+
+    def test_edges_moved_by_hand_go_back_without_a_window_leaving(self):
+        for recorded in map(engine.as_split_tree_reads, self.shapes(self.windows("abcd"))):
+            if recorded[1][0] == recorded[2][0] != "leaf":
+                continue   # two rows of two: read as two columns as soon as their edges meet
+            desk = PaperDesk(recorded, "0x2")
+            for node, further in ((desk.tree, 0.1), (desk.tree[1], 0.1), (desk.tree[2], 0.15)):
+                if node[0] != "leaf":
+                    node[3] += further
+            self.reseat(recorded, desk, "c")
+            self.assertEqual((desk.lifted, desk.focused, self.picture(desk.tree)), ([], "0x2", self.picture(recorded)))
+
+    def test_an_edge_that_can_go_no_further_stays_and_nothing_leaves(self):
+        a, b, c, d, e, f = (["leaf", w] for w in self.windows("abcdef"))
+        columns = lambda share: ["v", ["h", ["v", a, b, 0.4], ["v", c, d, 0.6], 0.5], ["v", e, f, 0.5], share]
+        for recorded, now in ((["v", a, b, 0.97], ["v", a, b, 0.95]), (columns(0.6), columns(0.55))):
+            desk = PaperDesk(now, "0x1")
+            self.reseat(recorded, desk, "b")
+            self.assertEqual((desk.lifted, desk.focused, self.picture(desk.tree)), ([], "0x1", self.picture(now)))
+
+    def test_a_window_without_a_seat_stays_where_it_opened_at_its_size(self):
+        editor, upper, lower, third = (dict(w, pid=7 if w["class"] == "b" else 8) for w in self.windows("abbb"))
+        recorded = ["v", ["leaf", editor], ["h", ["leaf", upper], ["leaf", lower], 0.5], 0.6]
+        for focused in (editor, upper, lower):
+            desk = PaperDesk(recorded, focused["address"])
+            desk.open(third)
+            opened = self.picture(desk.tree)
+            self.reseat(recorded, desk, "b")
+            self.assertEqual((desk.lifted, desk.nudged, self.picture(desk.tree)), ([], 0, opened))
+
+    def test_two_rows_that_look_like_two_columns_are_seated(self):
+        """With D open, A C over B D reads as columns A B and C D. Alone, D's move would leave B below both."""
+        a, b, c, d = self.windows("abcd")
+        recorded = ["v", ["h", ["leaf", a], ["h", ["leaf", b], ["leaf", d], 0.5], 0.5], ["leaf", c], 0.5]
+        desk = PaperDesk(["h", ["v", ["leaf", a], ["leaf", c], 0.5], ["leaf", b], 0.5], b["address"])
+        desk.open(d)
+        self.reseat(recorded, desk, "d")
+        self.assertEqual(self.picture(desk.tree), self.picture(recorded))
+
+    def test_a_window_that_opens_floating_is_set_down_alone(self):
+        a, b, c = self.windows("abc")
+        recorded = ["v", ["leaf", a], ["h", ["leaf", b], ["leaf", c], 0.7], 0.6]
+        note = {"class": "note", "title": "note", "address": "0x9", "floating": True, "at": [5, 5], "size": [9, 9]}
+        desk = PaperDesk(["v", ["leaf", a], ["leaf", b], 0.6], c["address"], [dict(c, floating=True, at=[1, 1], size=[9, 9]), note])
+        self.reseat(recorded, desk, "c")
+        self.assertEqual((self.picture(desk.tree), desk.lifted, desk.floating), (self.picture(recorded), [], [note]))
+
+    def test_a_failed_move_puts_back_what_it_lifted_and_nothing_else(self):
+        a, b, c = self.windows("abc")
+        note = {"class": "note", "title": "note", "address": "0x9", "floating": True, "at": [5, 5], "size": [9, 9]}
+        desk = PaperDesk(["v", ["h", ["leaf", a], ["leaf", c], 0.5], ["leaf", b], 0.6], c["address"], [note])
+        with mock.patch.object(engine, "focus_window", side_effect=OSError("no answer")), self.assertRaises(OSError):
+            self.reseat(["v", ["leaf", a], ["h", ["leaf", b], ["leaf", c], 0.7], 0.6], desk, "c")
+        self.assertEqual((len(engine.leaves(desk.tree)), desk.floating, desk.ratio), (3, [note], 1.0))
+
+    def test_two_windows_of_one_app_have_a_seat_each(self):
+        editor, upper, lower = self.windows("abb")
+        recorded = ["v", ["leaf", editor], ["h", ["leaf", upper], ["leaf", lower], 0.5], 0.5]
+        desk = PaperDesk(recorded, lower["address"])
+        self.reseat(recorded, desk, "b")
+        self.assertEqual(desk.lifted, [])
+        third = {"class": "b", "title": "third", "address": "0x7"}
+        desk.open(third)
+        self.reseat(recorded, desk, "b")
+        self.assertEqual(engine.leaves(desk.tree)[0]["title"], "a")
+        self.assertEqual(len(engine.leaves(desk.tree)), 4)
 
 
 class RestoreSelection(unittest.TestCase):

@@ -981,6 +981,48 @@ def assign(steps, live):
     return match_windows([s["win"] for s in steps], by_position(live))
 
 
+def without_the_missing(steps, assigned):
+    """The recording of the windows that are here, as if it had never held another: where one is
+    missing, its neighbours take its room, on paper as on the desk."""
+    here = {id(steps[i]["win"]): c for i, c in assigned.items()}
+    present = steps_from_tree(as_split_tree_reads(prune(tree_from_steps(steps), lambda win: id(win) in here)))
+    return present, {i: here[id(s["win"])] for i, s in enumerate(present)}
+
+
+def as_split_tree_reads(tree):
+    """Three columns look the same whichever two were one cell before. split_tree cuts the leftmost
+    off first, so a recorded tree is turned the same way, with every window where it was."""
+    if tree[0] == "leaf":
+        return tree
+    kind, first, second, share = tree
+    first = as_split_tree_reads(first)
+    if first[0] != kind:
+        return [kind, first, as_split_tree_reads(second), share]
+    _, outer, inner, inner_share = first
+    if share is None or inner_share is None:
+        left = rest = None
+    else:
+        left = share * inner_share
+        rest = (share - left) / (1 - left)
+    return [kind, outer, as_split_tree_reads([kind, inner, second, rest]), left]
+
+
+def takers_of_the_seats(live, steps, focused_address):
+    """No more windows of an app than the recording has. A restart can leave the dying window and
+    its successor open together for a moment; the focused one is the successor, and the seat is its.
+    One more window of a running process succeeds nobody: it has a free seat or stays where it is."""
+    seats = Counter(app_identity(s["win"]) for s in steps)
+    newcomer = next((c for c in live if c.get("address") == focused_address), None)
+    beside_its_own = newcomer and any(
+        c is not newcomer and c.get("pid") and c.get("pid") == newcomer.get("pid") for c in live)
+    takers = []
+    for c in sorted(live, key=lambda c: (c is newcomer) == bool(beside_its_own)):
+        seats[app_identity(c)] -= 1
+        if seats[app_identity(c)] >= 0:
+            takers.append(c)
+    return takers
+
+
 def same_arrangement(live, steps, assigned):
     """Is the desk already arranged as the recording says? Compared by shape and by which class
     sits in each cell — never by size, and never by title (a Chrome title changes with the tab).
@@ -1353,19 +1395,19 @@ def place_new(is_it, ws, timeout, floating=False):
 
 
 @contextlib.contextmanager
-def lifted_tiles(ws):
-    present = tiled_on(ws)
+def lifted_tiles(ws, windows):
+    addresses = {window["address"] for window in windows}
     usual_ratio = default_split_ratio()
     try:
-        for window in present:
+        for window in windows:
             dispatch(f'hl.dsp.window.float({{ action = "enable", window = "address:{window["address"]}" }})')
-        if present and not wait_until(lambda: not tiled_on(ws), 2.0):
+        if addresses and not wait_until(lambda: addresses.isdisjoint(c["address"] for c in tiled_on(ws)), 2.0):
             raise ValueError("Could not float the tiled windows.")
-        yield present, usual_ratio
+        yield usual_ratio
     except BaseException:
         with contextlib.suppress(OSError):
             dispatch('hl.dsp.layout("preselect x")')
-        for window in present:
+        for window in windows:
             with contextlib.suppress(OSError):
                 dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{window["address"]}" }})')
         raise
@@ -1388,7 +1430,8 @@ def rebuild(ws, steps, assigned):
     Returns (opened, failed, unplaced, leftovers_retiled): `unplaced` are the classes that had
     no way to start and got no placeholder either."""
     addr, opened, failed, unplaced = {}, [], [], []
-    with lifted_tiles(ws) as (present, usual_ratio):
+    present = tiled_on(ws)
+    with lifted_tiles(ws, present) as usual_ratio:
         for i, s in enumerate(steps):
             klass = s["win"]["class"]
             if s["after"] is not None and s["after"] in addr and focus_window(addr[s["after"]]):
@@ -2247,23 +2290,7 @@ def reseat_locked(ws, klass):
              if app_identity(c) in recorded or c.get("class") in recorded]
     if not live:
         return 0
-    # A restart's close-and-open can leave the dying old window and the newcomer mapped
-    # together for a moment. The old twin already sits in its recorded spot and is about to
-    # close; the SEAT goes to the window that does not (close_extras keeps the newest of a
-    # class, the same preference) — otherwise the walk seats the corpse and the survivor is
-    # left at the end when it collapses.
-    seen = {}
-    focused_address = json.loads(sh("hyprctl activewindow -j") or "{}").get("address")
-    for c in live:
-        key = app_identity(c)
-        if key not in seen:
-            seen[key] = c
-            continue
-        keep, drop = seen[key], c
-        if drop.get("address") == focused_address:
-            keep, drop = drop, keep
-        live[live.index(drop)] = None
-    live = [c for c in live if c is not None]
+    focused_address = focused_window_address()
 
     # A restart is a close and an open in quick succession; an arrange that ran within the
     # last second has already covered this one. The stamp is taken only once there is work,
@@ -2275,52 +2302,85 @@ def reseat_locked(ws, klass):
     except OSError:
         pass
 
-    assigned = assign(steps, live)
+    assigned = assign(steps, takers_of_the_seats(live, steps, focused_address))
     if not assigned:
         return 0
-    # The arranged-check reads the TILED tree only: a floating reopen is not part of it until
-    # the walk seats it, and by_position of a floating window is not a desk shape.
-    tiled_live = [c for c in live if not c.get("floating")]
-    if not any(c.get("floating") for c in assigned.values()) and same_arrangement(tiled_live, steps, assigned):
-        if size_gaps(tiled_live, steps, assigned):
-            nudge_sizes(ws, steps, assigned)
-            if focused_address and any(c["address"] == focused_address for c in on_ws(ws)):
-                dispatch(f'hl.dsp.focus({{ window = "address:{focused_address}" }})')
+    steps, assigned = without_the_missing(steps, assigned)
+    if stands_as_recorded(ws, steps, assigned, focused_address):
         return 0
     try:
         open(stamp, "w").close()
     except OSError:
         pass
 
-    # The float-and-retile walk of rebuild(), for the PRESENT windows only: a step whose
-    # window is missing is stepped over, never opened, never given a placeholder.
-    return _reseat_walk(ws, steps, assigned, focused_address)
-
-
-def _reseat_walk(ws, steps, assigned, focused_address):
-    addr = {}
-
-    def give_focus_back():
-        if focused_address and any(c["address"] == focused_address for c in on_ws(ws)):
-            dispatch(f'hl.dsp.focus({{ window = "address:{focused_address}" }})')
-
-    with lifted_tiles(ws) as (present, usual_ratio):
-        for i, s in enumerate(steps):
-            c = assigned.get(i)
-            if c is None:
-                continue
-            if s["after"] is not None and s["after"] in addr and focus_window(addr[s["after"]]):
-                share = s.get("share")
-                set_default_split_ratio(2 * share if share is not None else usual_ratio)
-                dispatch(f'hl.dsp.layout("preselect {s["side"]}")')
-            tile_window(c["address"], ws)
-            addr[i] = c["address"]
-        # Strangers keep their desk, tiled back in at the end rather than left floating.
-        for c in present:
-            if c["address"] not in addr.values():
-                dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{c["address"]}" }})')
-    give_focus_back()
+    # What stands right may still have been split in another order, which only shows when a resize
+    # moves the wrong edge or a window leaves: hence another look after the lesser step.
+    newcomer = next((c for c in assigned.values() if c["address"] == focused_address), None)
+    move = newcomer and move_of_one(newcomer, tiled_on(ws), steps, assigned)
+    if move:
+        set_down(ws, [] if newcomer.get("floating") else [newcomer], [move], focused_address)
+        if stands_as_recorded(ws, steps, assigned, focused_address):
+            return 0
+    moves = [(assigned[i], assigned.get(s["after"]), s["side"], s["share"]) for i, s in enumerate(steps)]
+    set_down(ws, tiled_on(ws), moves, focused_address)
     return 0
+
+
+def stands_as_recorded(ws, steps, assigned, focused_address):
+    """Is every window in its place? Edges that are off are nudged, and stay when a split can go no
+    further, because lifting the windows out would bring them no closer. An edge that a nudge moved
+    away from its place shows a desk that was split in another order, and that needs the lifting.
+    With a stranger on the desk there is no recorded size to go back to."""
+    live = tiled_on(ws)
+    if not same_arrangement(live, steps, assigned):
+        return False
+    before = {i: abs(want - now) for i, want, now in size_gaps(live, steps, assigned)}
+    if not before or len(live) > len(assigned):
+        return True
+    nudge_sizes(ws, steps, assigned)
+    give_focus_back(ws, focused_address)
+    return all(abs(want - now) <= before.get(i, 0) + SHARE_TOLERANCE
+               for i, want, now in size_gaps(tiled_on(ws), steps, assigned))
+
+
+def give_focus_back(ws, address):
+    if address and any(c["address"] == address for c in on_ws(ws)):
+        dispatch(f'hl.dsp.focus({{ window = "address:{address}" }})')
+
+
+def move_of_one(window, live, steps, assigned):
+    """The move that puts `window` into its recorded place while no other window moves. None when
+    another one stands wrong too, or when its place is beside a pair: dwindle splits one window."""
+    others = {i: c for i, c in assigned.items() if c is not window}
+    if not others or not same_arrangement(live, *without_the_missing(steps, others)):
+        return None
+    taker = {id(s["win"]): assigned[i] for i, s in enumerate(steps)}
+    for s in steps[1:]:
+        _, first, second, share = s["node"]
+        if first[0] != "leaf" or second[0] != "leaf":
+            continue
+        if taker[id(second[1])] is window:
+            return window, taker[id(first[1])], s["side"], share
+        if taker[id(first[1])] is window:
+            return window, taker[id(second[1])], {"r": "l", "d": "u"}[s["side"]], share
+    return None
+
+
+def set_down(ws, lifted, moves, focused_address):
+    """The float-and-retile walk of rebuild(), for windows that are open. Each move is (window,
+    neighbour, side, share of the left/top one), and `lifted` leaves the tiles first. A missing
+    window is never opened, never given a placeholder."""
+    with lifted_tiles(ws, lifted) as usual_ratio:
+        for window, neighbour, side, share in moves:
+            if neighbour and focus_window(neighbour["address"]):
+                set_default_split_ratio(2 * share if share is not None else usual_ratio)
+                dispatch(f'hl.dsp.layout("preselect {side}")')
+            tile_window(window["address"], ws)
+        moved = {window["address"] for window, *_ in moves}
+        for window in lifted:
+            if window["address"] not in moved:
+                tile_window(window["address"], ws)
+    give_focus_back(ws, focused_address)
 
 
 def main():
