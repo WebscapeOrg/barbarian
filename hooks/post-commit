@@ -22,6 +22,8 @@ if [ "${1:-}" = --committed ]; then
 fi
 
 HERE="$(git rev-parse --show-toplevel)" || exit 1
+# Invariant: every worktree runs this hook, and work on a branch there is not finished. Only the checkout where .git is a folder installs itself.
+[ -d "$HERE/.git" ] || exit 0
 revision="$(git rev-parse --verify HEAD)" || exit 1
 git diff-tree --root --no-commit-id --name-only -r -m "$revision" \
   | grep -q -E '^(plugin/|engine/|hooks/|install\.sh$)' || exit 0

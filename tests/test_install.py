@@ -1078,6 +1078,21 @@ class Install(unittest.TestCase):
         self.assertEqual((self.home / LAYOUT_ENGINES / "ws-layout").read_bytes(),
                          (ROOT / "engine/ws-layout").read_bytes())
 
+    def test_a_commit_in_a_worktree_installs_nothing_and_arms_no_waiter(self):
+        git = self.commit_the_copy()
+        worktree = self.tmp / "worktree"
+        subprocess.run(git + ["worktree", "add", "-q", str(worktree)], check=True, capture_output=True)
+        in_worktree = ["git", "-C", str(worktree), *git[3:]]
+        for locked in (False, True):
+            self.locked(locked)
+            (worktree / "plugin/Panel.qml").write_text(f"a draft on a branch, {locked}")
+            subprocess.run(in_worktree + ["commit", "-qam", "Draft"], check=True)
+            result = subprocess.run([str(worktree / "hooks/post-commit")], cwd=worktree, env=self.waiter_env(), capture_output=True, text=True)
+            with self.subTest(locked=locked):
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+                self.assertFalse((self.home / PLUGIN).exists())
+                self.assertFalse(self.called("systemd-run"))
+
     def test_waiter_failure_is_reported_unless_a_racing_unit_is_active(self):
         self.locked(True)
         self.stub("systemd-run", "exit 1")
