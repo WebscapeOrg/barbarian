@@ -1093,6 +1093,15 @@ class Install(unittest.TestCase):
                 self.assertFalse((self.home / PLUGIN).exists())
                 self.assertFalse(self.called("systemd-run"))
 
+    def test_a_checkout_whose_git_folder_stands_elsewhere_installs_its_commits(self):
+        git = self.commit_the_copy()
+        repo = self.repo_copy().parent
+        subprocess.run(git + ["init", "-q", "--separate-git-dir", str(self.tmp / "elsewhere")], check=True, capture_output=True)
+        self.assertTrue((repo / ".git").is_file())
+        result = subprocess.run([str(repo / "hooks/post-commit")], cwd=repo, env=self.waiter_env(), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.home / PLUGIN / "Panel.qml").exists())
+
     def test_waiter_failure_is_reported_unless_a_racing_unit_is_active(self):
         self.locked(True)
         self.stub("systemd-run", "exit 1")

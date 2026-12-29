@@ -332,9 +332,12 @@ def dispatch(lua):
 
 def request_together(commands):
     """Several commands in one request: Hyprland draws nothing between the first and the last. Returns the
-    answers that are JSON objects; three line breaks stand between two answers."""
+    answers to the j/ commands, or nothing when one cannot be read. Three line breaks stand between two answers."""
     answers = subprocess.run(["hyprctl", "--batch", " ; ".join(commands)], capture_output=True, text=True).stdout.split("\n\n\n")
-    return [json.loads(answer) for answer in answers if answer.lstrip().startswith("{")]
+    try:
+        return [json.loads(answer) for answer in answers if answer.lstrip().startswith(("{", "["))]
+    except ValueError:
+        return []
 
 
 # ⚠️ A PLACEHOLDER IS THE WINDOW IT STANDS IN FOR. When HYPER+R cannot reopen a recorded window
@@ -2330,12 +2333,21 @@ def reseat_locked(ws, klass):
     if (move and set_down_at_once(ws, [] if newcomer.get("floating") else [newcomer], [move], focused_address)
             and stands_as_recorded(ws, steps, assigned, focused_address)):
         return 0
-    moves = [(assigned[i], assigned.get(s["after"]), s["side"], s["share"]) for i, s in enumerate(steps)]
     everyone = tiled_on(ws)
-    if not set_down_at_once(ws, everyone, moves, focused_address):
-        print(f"ws{ws}: the windows did not all go where one request sent them, so each is set down by itself")
-        set_down(ws, everyone, moves, focused_address)
+    if set_down_at_once(ws, everyone, moves_of(steps, assigned), focused_address):
+        return 0
+    print(f"ws{ws}: the windows did not all go where one request sent them, so each is set down by itself")
+    lifted, here = {c["address"] for c in everyone}, on_ws(ws)
+    assigned = {i: c for i, c in assigned.items() if c["address"] in {window["address"] for window in here}}
+    if assigned:
+        steps, assigned = without_the_missing(steps, assigned)
+    set_down(ws, [c for c in here if not c["floating"] or c["address"] in lifted], moves_of(steps, assigned) if assigned else [],
+             focused_address)
     return 0
+
+
+def moves_of(steps, assigned):
+    return [(assigned[i], assigned.get(s["after"]), s["side"], s["share"]) for i, s in enumerate(steps)]
 
 
 def stands_as_recorded(ws, steps, assigned, focused_address):
@@ -2380,8 +2392,8 @@ def move_of_one(window, live, steps, assigned):
 
 def set_down_at_once(ws, lifted, moves, focused_address):
     """set_down() in one request, so that each window glides once, straight to its place. True when
-    every neighbour got the focus in its turn and no window was left floating. Otherwise the caller
-    walks step by step."""
+    all of `lifted` had left the tiles, every neighbour got the focus in its turn and every window is
+    tiled at the end. Otherwise the caller walks step by step."""
     usual_ratio = default_split_ratio()
 
     def set_floating(action, address):
@@ -2390,20 +2402,27 @@ def set_down_at_once(ws, lifted, moves, focused_address):
     def focus(address):
         return f'dispatch hl.dsp.focus({{ window = "address:{address}" }})'
 
-    commands = [set_floating("enable", window["address"]) for window in lifted]
+    def tiled(windows):
+        return {c["address"] for c in windows if not c["floating"] and c["workspace"]["id"] == ws}
+
+    commands = [set_floating("enable", window["address"]) for window in lifted] + ["j/clients"]
     for window, neighbour, side, share in moves:
         if neighbour:
             commands += [focus(neighbour["address"]), "j/activewindow",
                          "eval " + split_ratio_lua(2 * share if share is not None else usual_ratio),
                          f'dispatch hl.dsp.layout("preselect {side}")']
         commands.append(set_floating("disable", window["address"]))
-    moved = {window["address"] for window, *_ in moves}
-    commands += [set_floating("disable", window["address"]) for window in lifted if window["address"] not in moved]
     commands += ['dispatch hl.dsp.layout("preselect x")', "eval " + split_ratio_lua(usual_ratio)]
-    commands += [focus(c["address"]) for c in on_ws(ws) if c["address"] == focused_address]
-    had_the_focus = [window.get("address") for window in request_together(commands)]
-    return (had_the_focus == [neighbour["address"] for _, neighbour, *_ in moves if neighbour]
-            and moved | {window["address"] for window in lifted} <= {c["address"] for c in tiled_on(ws)})
+    away, moved = {window["address"] for window in lifted}, {window["address"] for window, *_ in moves}
+    commands += [set_floating("disable", window["address"]) for window in lifted if window["address"] not in moved]
+    commands += [focus(c["address"]) for c in on_ws(ws) if c["address"] == focused_address] + ["j/clients"]
+    neighbours = [neighbour["address"] for _, neighbour, *_ in moves if neighbour]
+    answers = request_together(commands)
+    if len(answers) < 2:
+        return False
+    after_the_lift, *had_the_focus, at_the_end = answers
+    return (away.isdisjoint(tiled(after_the_lift)) and [window.get("address") for window in had_the_focus] == neighbours
+            and moved | away <= tiled(at_the_end))
 
 
 def set_down(ws, lifted, moves, focused_address):
