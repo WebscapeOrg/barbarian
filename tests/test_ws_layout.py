@@ -17,6 +17,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -922,6 +923,18 @@ class Reseat(unittest.TestCase):
         result, dispatched, opened = self.run_reseat("terminal", initial_focus="0x2")
         self.assertEqual((result, dispatched, opened), (0, [], []))
         self.assertFalse(pathlib.Path(self.tmp.name, ".reseat-4").exists())
+
+    def test_a_second_opening_within_a_second_is_arranged_when_other_windows_stand_there(self):
+        self.windows[0]["at"] = [200, 0]
+        self.assertTrue(self.run_reseat("omamail")[1])
+        self.assertEqual(self.run_reseat("omamail")[1], [], "the same windows were arranged a moment ago")
+        self.windows[0]["address"] = "0x8"
+        self.assertTrue(self.run_reseat("omamail")[1])
+        stamp = pathlib.Path(self.tmp.name, ".reseat-4")
+        os.utime(stamp, (time.time() - 5, time.time() - 5))
+        self.assertTrue(self.run_reseat("omamail")[1])
+        self.windows = self.windows[:2]
+        self.assertTrue(self.run_reseat("omamail")[1])
 
     def test_the_place_beside_a_missing_window_closes_up(self):
         """Without the upper terminal the lower one stands beside the editor, and without the editor the

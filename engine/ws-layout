@@ -2305,13 +2305,14 @@ def reseat_locked(ws, klass):
         return 0
     focused_address = focused_window_address()
 
-    # A restart is a close and an open in quick succession; an arrange that ran within the
-    # last second has already covered this one. The stamp is taken only once there is work,
-    # so a no-op pass never spends the debounce.
-    stamp = os.path.join(SNAP_DIR, f".reseat-{ws}")
+    # A restart is a close and an open in quick succession; an arrange of the same windows
+    # within the last second has already covered this one. The stamp is taken only once there
+    # is work, so a no-op pass never spends the debounce.
+    stamp, standing = os.path.join(SNAP_DIR, f".reseat-{ws}"), " ".join(sorted(c["address"] for c in live))
     try:
-        if time.time() - os.path.getmtime(stamp) < 1.0:
-            return 0
+        with open(stamp) as arranged:
+            if time.time() - os.path.getmtime(stamp) < 1.0 and arranged.read() == standing:
+                return 0
     except OSError:
         pass
 
@@ -2321,10 +2322,8 @@ def reseat_locked(ws, klass):
     steps, assigned = without_the_missing(steps, assigned)
     if stands_as_recorded(ws, steps, assigned, focused_address):
         return 0
-    try:
-        open(stamp, "w").close()
-    except OSError:
-        pass
+    with contextlib.suppress(OSError), open(stamp, "w") as arranged:
+        arranged.write(standing)
 
     # What stands right may still have been split in another order, which only shows when a resize
     # moves the wrong edge or a window leaves: hence another look after the lesser step.
