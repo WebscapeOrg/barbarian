@@ -871,6 +871,7 @@ class Reseat(unittest.TestCase):
              mock.patch.object(engine, "nudge_sizes",
                                side_effect=lambda ws_, steps_, assigned_: dispatched.append("nudge")), \
              mock.patch.object(engine, "dispatch", side_effect=fake_dispatch), \
+             mock.patch.object(engine, "request_together", return_value=[]), \
              mock.patch.object(engine, "sh", side_effect=fake_sh) if focus_holds else \
              mock.patch.object(engine, "sh", side_effect=lambda c: '{"address": "0xelsewhere"}'), \
              mock.patch.object(engine, "wait_until", return_value=True), \
@@ -1080,6 +1081,7 @@ class PaperDesk:
     def __init__(self, tree, focused, floating=()):
         self.tree, self.focused, self.floating = copy.deepcopy(tree), focused, list(floating)
         self.ratio, self.side, self.lifted, self.nudged = 1.0, None, [], 0
+        self.requests, self.steps, self.keeps_the_focus = 0, 0, False
 
     def places(self, node=None, at=(0, 0), size=(2560, 1400)):
         node = node or self.tree
@@ -1098,6 +1100,8 @@ class PaperDesk:
         return self.places() + self.floating
 
     def float(self, address):
+        if address in [c["address"] for c in self.floating]:
+            return
         window = next(c for c in self.places() if c["address"] == address)
         self.tree = without(self.tree, window)
         self.floating.append(dict(window, floating=True))
@@ -1119,14 +1123,33 @@ class PaperDesk:
         old, new = ["leaf", cell[1]], ["leaf", window]
         cell[:] = ["v" if side in "lr" else "h", *((old, new) if side in "rd" else (new, old)), self.ratio / 2]
 
+    def request_together(self, commands):
+        self.requests += 1
+        focus, answers = self.focused, []
+        for command in commands:
+            kind, _, lua = command.partition(" ")
+            if kind == "eval":
+                self.set_ratio(float(lua.split("default_split_ratio = ")[1].split()[0]))
+            elif kind == "dispatch":
+                self.obey(lua)
+            else:
+                answers.append({"address": self.focused, "workspace": {"address": "1", "id": 1}})
+            if self.keeps_the_focus:
+                self.focused = focus
+        return answers
+
     def dispatch(self, command):
+        self.steps += "window.float" in command
+        self.obey(command)
+
+    def obey(self, command):
         address = command.split("address:")[-1].split('"')[0]
         if "window.float" in command:
             (self.float if '"enable"' in command else self.tile)(address)
         elif "dsp.focus" in command:
             self.focused = address
         elif "preselect" in command:
-            self.side = command.split("preselect ")[1][0]
+            self.side = command.split("preselect ")[1][0].replace("x", "") or None
         elif "window.resize" in command:
             self.nudged += 1
             wide, high = (int(part.split("= ")[1]) for part in command.split("{ ")[1].split(",")[:2])
@@ -1186,7 +1209,8 @@ class SeatingOnPaper(unittest.TestCase):
             pathlib.Path(folder, "ws1.json").write_text(json.dumps({"workspace": 1, "format": 2, "windows": windows}))
             with mock.patch.multiple(
                     engine, SNAP_DIR=folder, active_ws=lambda: 1, tiled_on=lambda ws: desk.places(), on_ws=desk.windows,
-                    floating_on=lambda ws: list(desk.floating), dispatch=desk.dispatch, default_split_ratio=lambda: 1.0,
+                    floating_on=lambda ws: list(desk.floating), dispatch=desk.dispatch, request_together=desk.request_together,
+                    default_split_ratio=lambda: 1.0,
                     set_default_split_ratio=desk.set_ratio, wait_until=wait_until,
                     sh=lambda command: json.dumps({"address": desk.focused})), \
                  mock.patch.object(engine.features, "enabled", return_value=True):
@@ -1226,7 +1250,9 @@ class SeatingOnPaper(unittest.TestCase):
                         desk.open(newcomer)
                         self.reseat(recorded, desk, newcomer["class"])
                         self.assertEqual(self.picture(desk.tree), self.picture(recorded))
-                        self.assertEqual((desk.focused, desk.floating), (newcomer["address"], []))
+                        self.assertEqual((desk.focused, desk.floating, desk.side), (newcomer["address"], [], None))
+                        self.assertEqual(desk.steps, 0, "every window glides once")
+                        self.assertLessEqual(desk.requests, 2)
                         if self.beside_one(recorded, newcomer) and all(map(self.as_a_desk_reads, (recorded, before))):
                             self.assertIn(desk.lifted, ([], [newcomer["address"]]))
                             moved_alone += len(desk.lifted)
@@ -1242,6 +1268,64 @@ class SeatingOnPaper(unittest.TestCase):
                 self.reseat(recorded, desk, "c")
                 self.assertEqual(self.picture(desk.tree), self.picture(recorded))
                 self.assertEqual(len(desk.lifted), len(set(desk.lifted)))
+
+    def test_a_compositor_that_keeps_the_focus_to_itself_gets_the_steps_one_by_one(self):
+        """The request then sets the windows down beside the wrong neighbour. The walk reads the focus back."""
+        a, b, c = self.windows("abc")
+        recorded = ["v", ["leaf", a], ["h", ["leaf", b], ["leaf", c], 0.7], 0.6]
+        desk = PaperDesk(["h", ["leaf", c], ["v", ["leaf", b], ["leaf", a], 0.5], 0.5], a["address"])
+        desk.keeps_the_focus = True
+        self.reseat(recorded, desk, "a")
+        self.assertEqual((self.picture(desk.tree), desk.floating, desk.focused), (self.picture(recorded), [], a["address"]))
+        self.assertEqual((desk.requests, desk.steps), (1, 6))
+
+    def test_only_the_answers_about_windows_are_read_from_a_request(self):
+        window = {"address": "0x1", "workspace": {"address": "1"}}
+        answer = "ok\n\n\n" + json.dumps(window, indent=4) + "\n\n\nok\n\n\n{}\n\n\n"
+        with mock.patch.object(engine.subprocess, "run", return_value=mock.Mock(stdout=answer)) as run:
+            self.assertEqual(engine.request_together(["dispatch a", "j/activewindow"]), [window, {}])
+        self.assertEqual(run.call_args.args[0], ["hyprctl", "--batch", "dispatch a ; j/activewindow"])
+
+    def reseat_with_a_guest(self, refused_action=None, refused="g"):
+        """Three windows that stand wrong and a guest. Hyprland refuses to float or to tile one of them in the request."""
+        a, b, c, guest = self.windows("abcg")
+        desk = PaperDesk(["h", ["h", ["leaf", c], ["leaf", guest], 0.5], ["v", ["leaf", b], ["leaf", a], 0.5], 0.5], a["address"])
+        whole, address = desk.request_together, {w["title"]: w["address"] for w in (a, b, c, guest)}[refused]
+        with contextlib.redirect_stdout(io.StringIO()) as said, mock.patch.object(desk, "request_together", side_effect=lambda commands: whole(
+                [command for command in commands if not (f'"{refused_action}"' in command and address in command)])):
+            self.reseat(["v", ["leaf", a], ["h", ["leaf", b], ["leaf", c], 0.7], 0.6], desk, "a")
+        self.assertEqual((len(engine.leaves(desk.tree)), desk.floating, desk.side), (4, [], None))
+        return desk, said.getvalue()
+
+    def test_a_guest_goes_back_among_the_tiles_in_the_same_request(self):
+        desk, said = self.reseat_with_a_guest()
+        self.assertEqual((desk.requests, desk.steps, said), (1, 0, ""))
+
+    def test_a_window_that_the_request_left_floating_is_set_down_by_the_walk(self):
+        for refused in "abcg":
+            with self.subTest(refused):
+                desk, said = self.reseat_with_a_guest("disable", refused)
+                self.assertGreater(desk.steps, 0)
+                self.assertIn("ws1: the windows did not all go", said)
+
+    def test_a_window_that_never_left_its_tile_leaves_no_side_chosen_for_the_next_one(self):
+        a, b, c = self.windows("abc")
+        desk = PaperDesk(["h", ["leaf", c], ["v", ["leaf", b], ["leaf", a], 0.5], 0.5], a["address"])
+        whole = desk.request_together
+        with mock.patch.object(desk, "request_together", side_effect=lambda commands: whole(
+                [command for command in commands if not ('"enable"' in command and c["address"] in command)])):
+            self.reseat(["v", ["leaf", a], ["h", ["leaf", b], ["leaf", c], 0.7], 0.6], desk, "a")
+        self.assertEqual((len(engine.leaves(desk.tree)), desk.side), (3, None))
+
+    def test_a_desk_without_a_focused_window_gets_no_focus(self):
+        a, b, c = self.windows("abc")
+        recorded = ["v", ["leaf", a], ["h", ["leaf", b], ["leaf", c], 0.7], 0.6]
+        for focused in (None, "0x99"):
+            desk = PaperDesk(["h", ["leaf", c], ["v", ["leaf", b], ["leaf", a], 0.5], 0.5], focused)
+            with mock.patch.object(desk, "request_together", wraps=desk.request_together) as request:
+                self.reseat(recorded, desk, "b")
+            self.assertEqual(self.picture(desk.tree), self.picture(recorded))
+            self.assertNotIn(f"address:{focused}", " ".join(request.call_args.args[0]))
 
     def test_a_missing_window_leaves_its_room_to_its_neighbours(self):
         windows = self.windows("abcd")
@@ -1302,7 +1386,8 @@ class SeatingOnPaper(unittest.TestCase):
         a, b, c = self.windows("abc")
         note = {"class": "note", "title": "note", "address": "0x9", "floating": True, "at": [5, 5], "size": [9, 9]}
         desk = PaperDesk(["v", ["h", ["leaf", a], ["leaf", c], 0.5], ["leaf", b], 0.6], c["address"], [note])
-        with mock.patch.object(engine, "focus_window", side_effect=OSError("no answer")), self.assertRaises(OSError):
+        with mock.patch.object(desk, "request_together", return_value=[]), \
+             mock.patch.object(engine, "focus_window", side_effect=OSError("no answer")), self.assertRaises(OSError):
             self.reseat(["v", ["leaf", a], ["h", ["leaf", b], ["leaf", c], 0.7], 0.6], desk, "c")
         self.assertEqual((len(engine.leaves(desk.tree)), desk.floating, desk.ratio), (3, [note], 1.0))
 

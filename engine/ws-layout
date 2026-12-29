@@ -330,6 +330,13 @@ def dispatch(lua):
     return subprocess.run(["hyprctl", "dispatch", lua], capture_output=True, text=True).stdout.strip()
 
 
+def request_together(commands):
+    """Several commands in one request: Hyprland draws nothing between the first and the last. Returns the
+    answers that are JSON objects; three line breaks stand between two answers."""
+    answers = subprocess.run(["hyprctl", "--batch", " ; ".join(commands)], capture_output=True, text=True).stdout.split("\n\n\n")
+    return [json.loads(answer) for answer in answers if answer.lstrip().startswith("{")]
+
+
 # ⚠️ A PLACEHOLDER IS THE WINDOW IT STANDS IN FOR. When HYPER+R cannot reopen a recorded window
 # it puts up a placeholder in that window's place (the Reptile panel draws it — see `placeholder`
 # in Panel.qml): why the window is missing, and a way to open an app there (Dave, 2026-09-19).
@@ -506,8 +513,11 @@ def set_default_split_ratio(ratio):
     share of 0.35 is a ratio of 0.7. ⚠️ `hyprctl keyword` refuses under Quattro's Lua config
     ("keyword can't work with non-legacy parsers. Use eval."); this is the form that works, and
     it changes nothing else in the dwindle table (checked 2026-09-03)."""
-    ratio = max(0.1, min(1.9, ratio))
-    sh(f"hyprctl eval 'hl.config({{ dwindle = {{ default_split_ratio = {ratio:.3f} }} }})'")
+    sh(f"hyprctl eval '{split_ratio_lua(ratio)}'")
+
+
+def split_ratio_lua(ratio):
+    return f"hl.config({{ dwindle = {{ default_split_ratio = {max(0.1, min(1.9, ratio)):.3f} }} }})"
 
 
 def snap_path(ws):
@@ -2317,12 +2327,14 @@ def reseat_locked(ws, klass):
     # moves the wrong edge or a window leaves: hence another look after the lesser step.
     newcomer = next((c for c in assigned.values() if c["address"] == focused_address), None)
     move = newcomer and move_of_one(newcomer, tiled_on(ws), steps, assigned)
-    if move:
-        set_down(ws, [] if newcomer.get("floating") else [newcomer], [move], focused_address)
-        if stands_as_recorded(ws, steps, assigned, focused_address):
-            return 0
+    if (move and set_down_at_once(ws, [] if newcomer.get("floating") else [newcomer], [move], focused_address)
+            and stands_as_recorded(ws, steps, assigned, focused_address)):
+        return 0
     moves = [(assigned[i], assigned.get(s["after"]), s["side"], s["share"]) for i, s in enumerate(steps)]
-    set_down(ws, tiled_on(ws), moves, focused_address)
+    everyone = tiled_on(ws)
+    if not set_down_at_once(ws, everyone, moves, focused_address):
+        print(f"ws{ws}: the windows did not all go where one request sent them, so each is set down by itself")
+        set_down(ws, everyone, moves, focused_address)
     return 0
 
 
@@ -2364,6 +2376,34 @@ def move_of_one(window, live, steps, assigned):
         if taker[id(first[1])] is window:
             return window, taker[id(second[1])], {"r": "l", "d": "u"}[s["side"]], share
     return None
+
+
+def set_down_at_once(ws, lifted, moves, focused_address):
+    """set_down() in one request, so that each window glides once, straight to its place. True when
+    every neighbour got the focus in its turn and no window was left floating. Otherwise the caller
+    walks step by step."""
+    usual_ratio = default_split_ratio()
+
+    def set_floating(action, address):
+        return f'dispatch hl.dsp.window.float({{ action = "{action}", window = "address:{address}" }})'
+
+    def focus(address):
+        return f'dispatch hl.dsp.focus({{ window = "address:{address}" }})'
+
+    commands = [set_floating("enable", window["address"]) for window in lifted]
+    for window, neighbour, side, share in moves:
+        if neighbour:
+            commands += [focus(neighbour["address"]), "j/activewindow",
+                         "eval " + split_ratio_lua(2 * share if share is not None else usual_ratio),
+                         f'dispatch hl.dsp.layout("preselect {side}")']
+        commands.append(set_floating("disable", window["address"]))
+    moved = {window["address"] for window, *_ in moves}
+    commands += [set_floating("disable", window["address"]) for window in lifted if window["address"] not in moved]
+    commands += ['dispatch hl.dsp.layout("preselect x")', "eval " + split_ratio_lua(usual_ratio)]
+    commands += [focus(c["address"]) for c in on_ws(ws) if c["address"] == focused_address]
+    had_the_focus = [window.get("address") for window in request_together(commands)]
+    return (had_the_focus == [neighbour["address"] for _, neighbour, *_ in moves if neighbour]
+            and moved | {window["address"] for window in lifted} <= {c["address"] for c in tiled_on(ws)})
 
 
 def set_down(ws, lifted, moves, focused_address):
