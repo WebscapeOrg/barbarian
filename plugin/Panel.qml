@@ -2405,7 +2405,7 @@ Panel {
   }
 
   // The desks column body — go, rename (SER8 only, the sync owns the MacBook's names),
-  // save (HYPER+S), restore (HYPER+R) and delete per desk. Reusable in whichever slot the
+  // save (HYPER+D), restore (HYPER+R) and delete per desk. Reusable in whichever slot the
   // mode puts it. Rows drag up and down to reorder the desks, live like the icon columns
   // (2026-09-19); the number shown is the one the desk will have once the change is applied.
   component DeskList: ListView {
@@ -2565,7 +2565,7 @@ Panel {
           anchors.right: wrestore.left
           anchors.verticalCenter: parent.verticalCenter
           iconText: root.iconSave
-          tooltipText: wrow.model.fresh ? "Save layout — once the workspace is made" : "Save layout (HYPER+S)"
+          tooltipText: wrow.model.fresh ? "Save layout — once the workspace is made" : "Save layout (HYPER+D)"
           opacity: wrow.model.fresh ? 0.3 : 1
           foreground: Qt.darker(root.foreground, 1.8)
           hoverColor: root.accent
@@ -2914,7 +2914,7 @@ Panel {
             bordered: true
             selected: root.mode === "1"
             foreground: root.foreground
-            background: bar ? bar.background : Commons.Color.background
+            background: Commons.Color.popups.background
             accent: root.accent
             fontFamily: root.fontFamily
             fontSize: Style.font.body
@@ -2926,7 +2926,7 @@ Panel {
             bordered: true
             selected: root.mode === "2"
             foreground: root.foreground
-            background: bar ? bar.background : Commons.Color.background
+            background: Commons.Color.popups.background
             accent: root.accent
             fontFamily: root.fontFamily
             fontSize: Style.font.body
@@ -2938,7 +2938,7 @@ Panel {
             bordered: true
             selected: root.mode === "3"
             foreground: root.foreground
-            background: bar ? bar.background : Commons.Color.background
+            background: Commons.Color.popups.background
             accent: root.accent
             fontFamily: root.fontFamily
             fontSize: Style.font.body
@@ -2981,7 +2981,7 @@ Panel {
           text: "Retry plugin removal"
           bordered: true
           foreground: root.foreground
-          background: bar ? bar.background : Commons.Color.background
+          background: Commons.Color.popups.background
           accent: root.accent
           fontFamily: root.fontFamily
           fontSize: Style.font.body

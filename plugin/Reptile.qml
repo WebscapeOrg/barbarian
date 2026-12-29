@@ -367,7 +367,7 @@ Panel {
     actProc.command = ["sh", "-c", tool + " restore " + desk]
     actProc.running = true
   }
-  // The floppy: record the desk as it is right now (HYPER+S from here), then redraw.
+  // The floppy: record the desk as it is right now (HYPER+D from here), then redraw.
   function saveNow() {
     if (desk === 0 || busy) return
     deskWrite = {kind: "snapshot", desk: desk}
@@ -610,12 +610,12 @@ Panel {
   // terminal that was running a program they are Run it again, Open a new terminal (both in its
   // folder) and Remove from this desk; any other placeholder has the ones that apply. Under them,
   // every installed app. `ws-layout fill` opens the pick beside the placeholder and closes the
-  // placeholder, so the app takes the cell; that never changes the recording — HYPER+S does
+  // placeholder, so the app takes the cell; that never changes the recording — HYPER+D does
   // (Dave's call). Remove runs `ws-layout forget`, which does.
   //
   // ⚠️ THE TITLE IS HOW THE ENGINE KNOWS IT: "Barbarian · missing <class> · <token> · <title>".
   // ws-layout reads that back and treats the placeholder as the window it stands in for, so the
-  // next HYPER+R leaves it be and HYPER+S records the terminal, not the shell. Change the shape
+  // next HYPER+R leaves it be and HYPER+D records the terminal, not the shell. Change the shape
   // here and PLACEHOLDER_TITLE there together.
   //
   // A placeholder lives in the shell, so a shell restart takes it away; the next HYPER+R puts it
@@ -998,7 +998,7 @@ Panel {
   component QuickButton: Button {
     focusable: true
     foreground: root.foreground
-    background: root.bar ? root.bar.background : Commons.Color.background
+    background: Commons.Color.popups.background
     accent: root.accent
     fontFamily: root.fontFamily
     fontSize: Style.font.caption
@@ -2074,7 +2074,7 @@ Panel {
               iconText: root.iconSave
               visible: root.tab === 0
               enabled: !root.busy && root.desk !== 0
-              tooltipText: "Record " + root.deskName + " as it is now (HYPER+S there)"
+              tooltipText: "Record " + root.deskName + " as it is now (HYPER+D there)"
               foreground: root.foreground
               hoverColor: root.accent
               fontFamily: root.fontFamily
@@ -2190,7 +2190,7 @@ Panel {
                 bordered: true
                 selected: modelData.ws === root.desk
                 foreground: root.isDirty(modelData.ws) ? root.accent : root.foreground
-                background: bar ? bar.background : Commons.Color.background
+                background: Commons.Color.popups.background
                 accent: root.accent
                 fontFamily: root.fontFamily
                 fontSize: Style.font.body
@@ -2238,7 +2238,7 @@ Panel {
               wrapMode: Text.WordWrap
               text: root.cur && root.cur.recorded
                 ? "Recorded as empty — going there closes every window.\nPress + to add one."
-                : "No recording yet.\nPress + to build one here, or HYPER+S on the desk itself."
+                : "No recording yet.\nPress + to build one here, or HYPER+D on the desk itself."
               textFormat: Text.PlainText
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
@@ -2325,7 +2325,7 @@ Panel {
                         text: "→ right"
                         bordered: true
                         foreground: root.foreground
-                        background: bar ? bar.background : Commons.Color.background
+                        background: Commons.Color.popups.background
                         accent: root.accent
                         fontFamily: root.fontFamily
                         fontSize: Style.font.caption
@@ -2335,7 +2335,7 @@ Panel {
                         text: "↓ below"
                         bordered: true
                         foreground: root.foreground
-                        background: bar ? bar.background : Commons.Color.background
+                        background: Commons.Color.popups.background
                         accent: root.accent
                         fontFamily: root.fontFamily
                         fontSize: Style.font.caption
@@ -2462,7 +2462,7 @@ Panel {
             // The floating windows, over the tree: each at the rectangle it was recorded at, as
             // a share of the screen. Outlined rather than filled, because a floating window sits
             // ON the desk rather than in it — and it is not dragged or resized here: its place
-            // is wherever Dave last put it on the desk itself, and HYPER+S saves that. × takes
+            // is wherever Dave last put it on the desk itself, and HYPER+D saves that. × takes
             // it out of the recording.
             Repeater {
               model: root.floats
@@ -2643,7 +2643,7 @@ Panel {
               enabled: !root.busy && root.desk !== 0
               bordered: true
               foreground: root.foreground
-              background: bar ? bar.background : Commons.Color.background
+              background: Commons.Color.popups.background
               accent: root.accent
               fontFamily: root.fontFamily
               fontSize: Style.font.body

@@ -720,7 +720,7 @@ class PanelActions(unittest.TestCase):
         start = source.rindex("Repeater {", 0, source.index("model: root.wins"))
         start_float = source.rindex("Repeater {", 0, source.index("model: root.floats"))
         end = balanced(blank_strings_and_comments(source), source.index("{", start_float)) + 1
-        delegates = source[start:end].replace("Style.", "root.style.").replace("Commons.Color.background", '"black"')
+        delegates = source[start:end].replace("Style.", "root.style.").replace("background: Commons.Color.popups.background", "")
         labels = source[source.index("  component WindowLabel:"):source.index("  component PickRow:")]
         functions, _ = scan_source(source)
         actions = "\n".join(f"function {name}({','.join(params)}) {{ {body} }}"

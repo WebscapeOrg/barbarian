@@ -25,11 +25,11 @@ record which windows a workspace holds and how they are arranged, and put it bac
     ws-layout restore --automatic [ws]
                               restore only when automatic restoration is enabled
 
-All default to the workspace Dave is on. Bound to HYPER+S, HYPER+R and HYPER+3 (see bindings.lua).
+All default to the workspace Dave is on. Bound to HYPER+D, HYPER+R and HYPER+3 (see bindings.lua).
 ⚠️ SAVE MOVED FROM N TO S ON 2026-08-11; HYPER+N is deliberately left unbound so old muscle memory
 fails loudly rather than two keys doing one job.
 
-THE RECORDING IS THE SPEC. Dave arranges a desk, presses HYPER+S, and from then on HYPER+R and every
+THE RECORDING IS THE SPEC. Dave arranges a desk, presses HYPER+D, and from then on HYPER+R and every
 login put it back. Nothing else lists what a desk holds: boot-apps.sh's hand-kept fleet and
 tile-windows.sh's hand-written trees were both deleted on 2026-09-03 (`git show v1.57.17:` has them).
 
@@ -236,7 +236,7 @@ def launcher_for(klass, ws):
     and HYPER+R put up a placeholder for it ("We cannot reopen VS Code? What CAN we reopen
     then?"). Any other app is now opened by its installed launcher — the .desktop file whose
     window class it is (`installed_app_for`). A terminal is not opened from here at all: which
-    terminal it was is in what it was running, which HYPER+S reads and stores in the recording
+    terminal it was is in what it was running, which HYPER+D reads and stores in the recording
     (`terminal_record`)."""
     if klass == "google-chrome":
         profile = chrome_profiles().get(ws, "Default")
@@ -347,7 +347,7 @@ def request_together(commands):
 # class it stands in for, a token that names this one placeholder, and the recorded title. Every
 # client read goes through here and is given the class and title it stands in for, so the rest
 # of the engine never tells the two apart: the next HYPER+R finds the terminal "here" and leaves
-# the desk alone, HYPER+S records the terminal, not the shell — and close_extras closes a
+# the desk alone, HYPER+D records the terminal, not the shell — and close_extras closes a
 # placeholder before the real window it would otherwise be counted against.
 PLACEHOLDER_CLASS = "org.quickshell"
 PLACEHOLDER_TITLE = re.compile(r"^Barbarian · missing (\S+) · ([0-9a-f]{6})(?: · (.*))?$")
@@ -539,7 +539,7 @@ def ws_name(ws):
 # on a desk that is already as saved still answers. Dave asked on 2026-08-30 for a notify-send
 # toast that also landed in the notification history; on 2026-09-03 he saw "Reptile: workspace
 # 2 (Webscape) is as saved — 3 windows closed." in the corner and said "I don't actually like
-# [it] and we should stop doing [it]" — gone, for restores and for HYPER+S alike. Best-effort:
+# [it] and we should stop doing [it]" — gone, for restores and for HYPER+D alike. Best-effort:
 # no shell, no card, never an error. ⚠️ --quiet (the login pass) shows the card only for a desk
 # that actually needs windows opened, closed or resized; a settled desk passes in silence, as
 # Dave asked of the login pass the same day.
@@ -925,7 +925,7 @@ def take_snapshot(ws, *, report=True):
 
 
 def terminals_will(runs):
-    """What restoring the desk will do with its terminals, for the HYPER+S card, or None."""
+    """What restoring the desk will do with its terminals, for the HYPER+D card, or None."""
     if not runs:
         return None
     if len(runs) <= 2:
@@ -1206,7 +1206,7 @@ def open_placeholder(ws, win, floating=False):
 # ---------------------------------------------------------------- terminals
 # ⚠️ A TERMINAL IS RECORDED BY WHAT IT IS RUNNING, AND WHERE (Dave, 2026-09-19: "Yebo!"). Every
 # terminal window has the same class, so the class says nothing about which one it was; its
-# processes do. HYPER+S reads them — the program in the foreground and the folder it is in, or a
+# processes do. HYPER+D reads them — the program in the foreground and the folder it is in, or a
 # shell waiting at its prompt. A shell at its prompt is reopened by HYPER+R in its folder. A
 # program is not run again by itself: its place gets a placeholder with three buttons — run it
 # again (in the same folder, under the same shell, so quitting it leaves a shell as before), open
@@ -1291,7 +1291,7 @@ def terminal_argv(klass, exe, folder, command):
 
 
 def terminal_record(win):
-    """How a terminal window comes back, for its recording, and what the HYPER+S card says about
+    """How a terminal window comes back, for its recording, and what the HYPER+D card says about
     it. A shell at its prompt gets `launch`: HYPER+R reopens it in its folder by itself. A
     program gets `offer` instead — the placeholder's Run and new-terminal buttons — because
     running a program again is Dave's call each time (2026-09-19: "Instead of auto launch, we
@@ -1551,7 +1551,7 @@ def restore(ws, automatic=False, on_visit=False):
         return 0
     path = snap_path(ws)
     if not os.path.exists(path):
-        print(f"ws{ws}: no recording yet — press HYPER+S to make one")
+        print(f"ws{ws}: no recording yet — press HYPER+D to make one")
         if ANNOUNCE:
             card(f"Barbarian has no recording of workspace {ws}")
             card_down()

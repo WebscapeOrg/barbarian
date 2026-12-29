@@ -390,7 +390,7 @@ restart_engine() {
 
 # 🛑 A BROKEN ENGINE IS NEVER INSTALLED (Reptile's rule, carried over): ws-layout runs from a
 #    key press and an installer that wrote a file with a syntax error in it would take HYPER+R
-#    and HYPER+S away until someone read a log. The panels cannot be checked this way —
+#    and HYPER+D away until someone read a log. The panels cannot be checked this way —
 #    Quickshell compiles QML itself — but a write is not a reload, so a broken panel only
 #    shows up at the next restart.
 compiles() {
