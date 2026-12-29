@@ -1360,6 +1360,45 @@ class SeatingOnPaper(unittest.TestCase):
                 self.assertEqual({c["address"] for c in engine.leaves(desk.tree)}, {"0x0", "0x1", "0x2", "0x3"} - set(closed.split()))
                 self.assertIn("ws1: the windows did not all go", said)
 
+    def test_a_window_that_joins_the_tiles_meanwhile_does_not_split_the_recorded_ones(self):
+        """It opens, or a floating one that the recording names becomes a tile, after the engine has read the desk."""
+        a, b, c, d = self.windows("abcd")
+        recorded = ["v", ["leaf", a], ["h", ["leaf", b], ["leaf", c], 0.7], 0.6]
+        for joining, floats in ((d, []), (c, [dict(c, floating=True, at=[1, 1], size=[9, 9])])):
+            tree = ["h", ["leaf", c], ["v", ["leaf", b], ["leaf", a], 0.5], 0.5]
+            desk = PaperDesk(without(tree, joining), a["address"], floats)
+            whole = desk.request_together
+
+            def joins(commands):
+                desk.close(joining["address"])
+                desk.open(joining)
+                desk.focused = a["address"]
+                return whole(commands)
+
+            with self.subTest(joining["title"]), contextlib.redirect_stdout(io.StringIO()) as said, \
+                 mock.patch.object(desk, "request_together", side_effect=joins):
+                self.reseat(recorded, desk, "a")
+                self.assertIn("the windows did not all go", said.getvalue())
+                self.assertEqual(desk.floating, [])
+                if joining is c:
+                    self.assertEqual(self.picture(desk.tree), self.picture(recorded))
+                else:
+                    self.assertEqual(self.picture(without(desk.tree, d)), self.picture(recorded))
+
+    def test_an_answer_that_is_missing_leaves_the_rest_to_the_walk(self):
+        whole = PaperDesk.request_together
+        for missing in (0, 1, -1):
+
+            def answers(desk, commands):
+                found = whole(desk, commands)
+                del found[missing]
+                return found
+
+            with self.subTest(missing), mock.patch.object(PaperDesk, "request_together", answers):
+                desk, said, _ = self.beside_a_guest()
+                self.assertIn("the windows did not all go", said)
+                self.assertGreater(desk.steps, 0)
+
     def test_the_windows_that_stay_stand_as_recorded_without_the_closed_one(self):
         a, b, c = self.windows("abc")
         recorded = ["v", ["leaf", a], ["h", ["leaf", b], ["leaf", c], 0.7], 0.6]

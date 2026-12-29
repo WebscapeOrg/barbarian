@@ -2327,13 +2327,13 @@ def reseat_locked(ws, klass):
 
     # What stands right may still have been split in another order, which only shows when a resize
     # moves the wrong edge or a window leaves: hence another look after the lesser step.
-    newcomer = next((c for c in assigned.values() if c["address"] == focused_address), None)
-    move = newcomer and move_of_one(newcomer, tiled_on(ws), steps, assigned)
-    if (move and set_down_at_once(ws, [] if newcomer.get("floating") else [newcomer], [move], focused_address)
+    newcomer, everyone = next((c for c in assigned.values() if c["address"] == focused_address), None), tiled_on(ws)
+    move = newcomer and move_of_one(newcomer, everyone, steps, assigned)
+    if (move and set_down_at_once(ws, everyone, [] if newcomer.get("floating") else [newcomer], [move], focused_address)
             and stands_as_recorded(ws, steps, assigned, focused_address)):
         return 0
     everyone = tiled_on(ws)
-    if set_down_at_once(ws, everyone, moves_of(steps, assigned), focused_address):
+    if set_down_at_once(ws, everyone, everyone, moves_of(steps, assigned), focused_address):
         return 0
     print(f"ws{ws}: the windows did not all go where one request sent them, so each is set down by itself")
     lifted, here = {c["address"] for c in everyone}, on_ws(ws)
@@ -2389,10 +2389,10 @@ def move_of_one(window, live, steps, assigned):
     return None
 
 
-def set_down_at_once(ws, lifted, moves, focused_address):
+def set_down_at_once(ws, live, lifted, moves, focused_address):
     """set_down() in one request, so that each window glides once, straight to its place. True when
-    all of `lifted` had left the tiles, every neighbour got the focus in its turn and every window is
-    tiled at the end. Otherwise the caller walks step by step."""
+    only the tiles of `live` that are not `lifted` were left after the lifting, every neighbour got the
+    focus in its turn and every window is tiled at the end. Otherwise the caller walks step by step."""
     usual_ratio = default_split_ratio()
 
     def set_floating(action, address):
@@ -2417,11 +2417,11 @@ def set_down_at_once(ws, lifted, moves, focused_address):
     commands += [focus(c["address"]) for c in on_ws(ws) if c["address"] == focused_address] + ["j/clients"]
     neighbours = [neighbour["address"] for _, neighbour, *_ in moves if neighbour]
     answers = request_together(commands)
-    if len(answers) < 2:
+    if len(answers) != len(neighbours) + 2:
         return False
     after_the_lift, *had_the_focus, at_the_end = answers
-    return (away.isdisjoint(tiled(after_the_lift)) and [window.get("address") for window in had_the_focus] == neighbours
-            and moved | away <= tiled(at_the_end))
+    return (tiled(after_the_lift) == {window["address"] for window in live} - away
+            and [window.get("address") for window in had_the_focus] == neighbours and moved | away <= tiled(at_the_end))
 
 
 def set_down(ws, lifted, moves, focused_address):
