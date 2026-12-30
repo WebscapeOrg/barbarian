@@ -5,7 +5,8 @@
 # Barbarian's undo for "Save layout" (Dave, 2026-09-19: "ctrl-z to undo the last change you made to
 # anything"): a save overwrites the desk's recording, so the panel stashes the recording first and
 # puts it back on undo. `save` also remembers that there was NO file, and `put` then deletes the file,
-# so undoing a desk's first recording leaves it with none again.
+# so undoing a desk's first recording leaves it with none again. It also takes ws-layout's `.places`
+# away, which was worked out from the other recording.
 #
 # The stash lives under $XDG_RUNTIME_DIR, which is cleared at logout — the undo history is the open
 # panel's, never older.
@@ -30,6 +31,7 @@ case "${1:-}" in
     ;;
   put)
     key="${2:?usage: barbarian-stash put <key> <file>}"; file="${3:?}"
+    rm -f -- "$folder/.places"
     if [ -e "$STASH/$key" ]; then
       temporary=$(mktemp "$folder/.restore-XXXXXX")
       cp -- "$STASH/$key" "$temporary"

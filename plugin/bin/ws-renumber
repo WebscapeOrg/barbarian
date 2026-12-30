@@ -672,6 +672,8 @@ def main():
         SNAPSHOTS.mkdir(parents=True, exist_ok=True)
         lock = (SNAPSHOTS / ".arranging").open("a")
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # ws-layout worked it out for the desks' old numbers, and writes it anew after the next window it arranges.
+        (SNAPSHOTS / ".places").unlink(missing_ok=True)
         rearrange(result)
     except (Failure, OSError, ValueError) as problem:
         result["message"] = (result.get("message", "") + " " + str(problem)).strip()

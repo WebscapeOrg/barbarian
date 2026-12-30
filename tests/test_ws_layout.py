@@ -1553,13 +1553,11 @@ class SeatingOnPaper(OnPaper, unittest.TestCase):
 class Place(NamedTuple):
     desk: str
     window_class: str
-    same: str
-    tiled: str
+    standing: str
     neighbour: str
     side: str
     ratio: str
     room: str
-    second: str
     order: str
     turn: str
     root_ratio: str
@@ -1594,13 +1592,13 @@ class PlacesForTheNextWindows(OnPaper, unittest.TestCase):
         return [Place(*line.split("\t")) for line in self.table.read_text().splitlines()] if self.table.exists() else []
 
     def place_that_holds(self, lines, window_class):
-        tiles = self.desk.places()
+        tiles = {c["address"]: c for c in self.desk.places()}
         for place in lines:
-            neighbour = next((c for c in tiles if c["address"] == place.neighbour), None)
-            if (place.window_class == window_class and neighbour and place.tiled == str(len(tiles))
-                    and place.same == str(sum(c["class"] == window_class for c in tiles))
-                    and place.room in ("-", ",".join(map(str, neighbour["at"] + neighbour["size"])))
-                    and (place.second == "-" or any(c["address"] == place.second and c["at"] > neighbour["at"] for c in tiles))):
+            if place.window_class != window_class or place.standing != ",".join(sorted(tiles)):
+                continue
+            neighbour = tiles[place.neighbour]
+            if (place.room in ("-", ",".join(map(str, neighbour["at"] + neighbour["size"])))
+                    and (place.order == "-" or all(c["at"] >= neighbour["at"] for c in tiles.values()))):
                 return place
         return None
 
@@ -1631,9 +1629,9 @@ class PlacesForTheNextWindows(OnPaper, unittest.TestCase):
                             self.assert_a_reseat_finds_nothing_to_do(recorded, newcomer["class"])
 
     def test_where_a_place_is_not_always_known_a_line_is_right_or_not_there(self):
-        """Beside three others, and for one of two windows of an app that stand in a row with another."""
+        """Beside three others, and for one of several windows of an app."""
         opened = missing = 0
-        for names in ("abcd", "aab", "aba", "abb"):
+        for names in ("abcd", "aab", "aba", "abb", "aaa", "aabc", "abac", "abca", "abab"):
             windows = self.windows(names)
             for recorded in self.shapes(windows):
                 self.record(recorded)
@@ -1676,7 +1674,8 @@ class PlacesForTheNextWindows(OnPaper, unittest.TestCase):
     def test_the_line_for_a_stack_says_what_goes_to_the_root(self):
         editor, upper, lower = self.beside_a_stack()
         self.desk = PaperDesk(["h", ["leaf", upper], ["leaf", lower], 0.5], None)
-        self.assertIn(Place("1", "e", "0", "2", upper["address"], "d", "1.000", "-", lower["address"], "stable", "togglesplit", "1.000"), self.arrange())
+        both = f"{upper['address']},{lower['address']}"
+        self.assertIn(Place("1", "e", both, upper["address"], "d", "1.000", "-", "stable", "togglesplit", "1.000"), self.arrange())
 
     def test_a_window_that_opens_after_one_of_the_stack_has_closed_too_stands_beside_the_other(self):
         editor, upper, lower = self.beside_a_stack()
@@ -1710,7 +1709,18 @@ class PlacesForTheNextWindows(OnPaper, unittest.TestCase):
         self.desk = PaperDesk(["leaf", web], web["address"])
         self.desk.open(guest)
         place = self.place_that_holds(self.arrange(), "e")
-        self.assertEqual((place.neighbour, place.side, place.ratio, place.tiled), (web["address"], "l", "0.800", "2"))
+        self.assertEqual((place.neighbour, place.side, place.ratio, place.standing), (web["address"], "l", "0.800", f"{web['address']},0x9"))
+
+    def test_with_a_guest_the_neighbour_needs_the_recorded_room_of_both(self):
+        first, middle, last = self.windows("abc")
+        self.record(["v", ["leaf", first], ["v", ["leaf", middle], ["leaf", last], 0.5], 0.4])
+        for shares_with_the_guest, neighbour in ((first, last), (last, None)):
+            with self.subTest(guest_beside=shares_with_the_guest["title"]):
+                self.desk = PaperDesk(["v", ["leaf", first], ["leaf", last], 0.4], shares_with_the_guest["address"])
+                self.desk.side = "d"
+                self.desk.open({"class": "terminal", "title": "guest", "address": "0x9"})
+                place = self.place_that_holds(self.arrange(), "b")
+                self.assertEqual(place and (place.neighbour, place.side), neighbour and (neighbour["address"], "l"))
 
     def test_the_middle_one_of_three_columns_opens_beside_the_one_that_took_its_room(self):
         first, middle, last = windows = self.windows("abc")
@@ -1736,13 +1746,13 @@ class PlacesForTheNextWindows(OnPaper, unittest.TestCase):
     def test_two_seats_of_one_app(self):
         """The first one is free, then the second; a third window of the app has no place."""
         editor, upper, lower = self.beside_a_stack()
-        for tree, expected in ((["leaf", editor], (editor["address"], "r", "0", "1")),
-                               (["v", ["leaf", editor], ["leaf", upper], 0.5], (upper["address"], "d", "1", "2")),
+        for tree, expected in ((["leaf", editor], (editor["address"], "r")),
+                               (["v", ["leaf", editor], ["leaf", upper], 0.5], (upper["address"], "d")),
                                (["v", ["leaf", editor], ["h", ["leaf", upper], ["leaf", lower], 0.5], 0.5], None)):
             with self.subTest(expected=expected):
                 self.desk = PaperDesk(tree, None)
                 place = self.place_that_holds(self.arrange(), "w")
-                self.assertEqual(place and (place.neighbour, place.side, place.same, place.tiled), expected)
+                self.assertEqual(place and (place.neighbour, place.side), expected)
 
     def test_a_second_window_of_an_app_with_one_seat_has_no_place(self):
         editor, web = self.windows(["editor", "web"])

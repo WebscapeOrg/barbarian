@@ -639,6 +639,18 @@ class Pass(unittest.TestCase):
                                        env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_places_worked_out_from_another_recording_or_number_go(self):
+        folder = self.recordings()
+        table = folder / ".places"
+        table.write_text("1\teditor\n")
+        environment = dict(HOME=str(self.tmp), XDG_RUNTIME_DIR=str(self.tmp), WS_LAYOUT_SNAPS=str(folder), PATH="/usr/bin")
+        for order, stays in ((["save", folder / "ws1.json", "first"], True), (["put", "first", folder / "ws1.json"], False)):
+            result = self.m.subprocess.run([SCRIPT.with_name("barbarian-stash"), *order], env=environment, capture_output=True, text=True)
+            self.assertEqual((result.returncode, table.exists()), (0, stays), result.stderr)
+        table.write_text("1\teditor\n")
+        self.renumber(StandInHyprland(False), "2,1,3,4,5,6", True)
+        self.assertFalse(table.exists())
+
     def test_new_pass_after_refused_move_uses_only_the_new_order(self):
         folder = self.recordings()
         desks = StandInHyprland(False)

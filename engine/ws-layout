@@ -2465,12 +2465,12 @@ def set_down(ws, lifted, moves, focused_address):
 # line for each opening that can be foreseen, and the listener takes the first line that still holds. Its columns,
 # with a tab between them:
 #
-#   desk · class · tiles of that class · tiles in all · neighbour · side · ratio · room · second · order · turn · root ratio
+#   desk · class · standing · neighbour · side · ratio · room · order · turn · root ratio
 #
-# The two counts are of the windows that stand there when the new one opens. The new window opens beside
-# `neighbour`, on `side`, with `ratio` as dwindle's default split ratio. `room` is the rectangle x,y,w,h that the
-# neighbour has while the new window's place is part of it, or - when the counts alone say that it has the room.
-# The last four are - unless the place is beside two windows at once, the neighbour and `second`: there the new window
+# `standing` names the tiles that the desk has when the new window opens, all of them and no other: their addresses in
+# order, with a comma between them. The new window opens beside `neighbour`, on `side`, with `ratio` as dwindle's default
+# split ratio. `room` is the rectangle x,y,w,h that the neighbour has while the new window's place is part of it, or - when
+# it has the room in any case. The last three are - unless the place is beside two windows at once: there the new window
 # first splits the neighbour and then goes to the root of the tree (`order` is stable when it stands first, unstable when
 # last, as `movetoroot` has it), the root is turned when `turn` says togglesplit, and gets `root ratio`.
 ROOM_TOLERANCE = 0.03       # of the desk; the gaps between the windows are part of it
@@ -2530,11 +2530,11 @@ def places_on(steps, tiles):
     for seated, standing, room_of in foreseeable(as_they_stand(steps, assign(steps, without_links(tiles)), tiles), tiles):
         if not seated or not same_arrangement(standing, *without_the_missing(steps, seated)):
             continue
+        addresses = ",".join(sorted(c["address"] for c in standing))
         for seat in next_seats(steps, seated):
             for opening in openings(steps, seat, seated, standing, room_of):
                 for klass in classes_of(steps[seat]["win"]):
-                    same = sum(c["class"] == klass and not c.get("placeholder") for c in standing)
-                    yield klass, same, len(standing), *opening
+                    yield klass, addresses, *opening
 
 
 def as_they_stand(steps, seated, tiles):
@@ -2550,7 +2550,7 @@ def foreseeable(seated, tiles):
     """The desk as it is, once one recorded window has closed, and with only one or two of them left. Nothing is worked
     out when a window closes: an app that restarts opens again sooner. With each comes a function that says which `room`
     a neighbour has, for a seat and the cell that the two share, or None when it cannot be known."""
-    yield seated, tiles, lambda window, seat, both: room_now(window, both, tiles, guests=len(tiles) > len(seated))
+    yield seated, tiles, lambda window, seat, both: room_now(window, both, tiles, is_the_only_one=len(seated) == 1)
     for gone, leaver in seated.items():
         yield ({i: c for i, c in seated.items() if i != gone}, [c for c in tiles if c is not leaver],
                lambda window, seat, both, gone=gone, leaver=leaver: rectangle([window, leaver]) if seat == gone else None)
@@ -2558,12 +2558,13 @@ def foreseeable(seated, tiles):
         yield dict(some), [c for _, c in some], lambda window, seat, both: None
 
 
-def room_now(window, both, tiles, guests):
-    """Where the window stands, if it has the room of both cells. A guest on the desk leaves no recorded size to compare."""
+def room_now(window, both, tiles, is_the_only_one):
+    """Where the window stands, if it has the room of both cells. The only recorded one among guests has no recorded size, and
+    a reseat puts the new window beside it all the same."""
     left, top, wide, high = rectangle(tiles)
     x, y, w, h = room = rectangle([window])
     now = ((x - left) / wide, (y - top) / high, w / wide, h / high)
-    return room if guests or all(abs(a - b) < ROOM_TOLERANCE for a, b in zip(now, both)) else None
+    return room if is_the_only_one or all(abs(a - b) < ROOM_TOLERANCE for a, b in zip(now, both)) else None
 
 
 def rectangle(windows):
@@ -2603,7 +2604,7 @@ def openings(steps, seat, seated, standing, room_of):
             continue
         room = room_of(window, seat, joined(mine, cell)) if len(standing) > 1 else "-"
         if room:
-            yield window["address"], side, ratio_text(2 * share), ",".join(map(str, room)), "-", "-", "-", "-"
+            yield window["address"], side, ratio_text(2 * share), ",".join(map(str, room)), "-", "-", "-"
 
 
 def cells_of(steps):
@@ -2635,7 +2636,7 @@ def beside_the_two(mine, first, second):
     axis = 0 if side_by_side else 1
     stands_first = mine[axis] < 1e-6
     turn = "-" if side_by_side == (side == "r") else "togglesplit"
-    return (first[0]["address"], side, ratio_text(2 * share), "-", second[0]["address"], "stable" if stands_first else "unstable", turn,
+    return (first[0]["address"], side, ratio_text(2 * share), "-", "stable" if stands_first else "unstable", turn,
             ratio_text(2 * (mine[axis + 2] if stands_first else 1 - mine[axis + 2])))
 
 
