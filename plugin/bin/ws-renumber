@@ -658,6 +658,11 @@ def report_order(mapping):
         log(f"Could not reach the panel: {error}")
 
 
+def forget_the_places():
+    """ws-layout worked them out for the desks' old numbers, and writes them anew after the next window it arranges."""
+    (SNAPSHOTS / ".places").unlink(missing_ok=True)
+
+
 def main():
     if INSTANCE and not RUNTIME_DIR:
         raise Failure("Cannot read the desktop session without XDG_RUNTIME_DIR.")
@@ -672,14 +677,14 @@ def main():
         SNAPSHOTS.mkdir(parents=True, exist_ok=True)
         lock = (SNAPSHOTS / ".arranging").open("a")
         fcntl.flock(lock, fcntl.LOCK_EX)
-        # ws-layout worked it out for the desks' old numbers, and writes it anew after the next window it arranges.
-        (SNAPSHOTS / ".places").unlink(missing_ok=True)
+        forget_the_places()
         rearrange(result)
     except (Failure, OSError, ValueError) as problem:
         result["message"] = (result.get("message", "") + " " + str(problem)).strip()
     finally:
         report_order(result)
         if lock:
+            forget_the_places()  # a hook can have arranged windows under the old numbers
             lock.close()
     if "message" in result:
         raise Failure(result["message"])

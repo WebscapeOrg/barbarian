@@ -651,6 +651,18 @@ class Pass(unittest.TestCase):
         self.renumber(StandInHyprland(False), "2,1,3,4,5,6", True)
         self.assertFalse(table.exists())
 
+    def test_places_that_a_hook_worked_out_under_the_old_numbers_go(self):
+        table = self.recordings() / ".places"
+        desks = StandInHyprland(False)
+
+        def renumber(*numbers):
+            table.write_text("1\teditor\n")
+            return StandInHyprland.renumber(desks, *numbers)
+
+        with mock.patch.object(desks, "renumber", side_effect=renumber) as renumbered:
+            self.renumber(desks, "2,1,3,4,5,6", True)
+        self.assertEqual((renumbered.called, table.exists()), (True, False))
+
     def test_new_pass_after_refused_move_uses_only_the_new_order(self):
         folder = self.recordings()
         desks = StandInHyprland(False)
