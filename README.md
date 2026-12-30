@@ -233,7 +233,9 @@ that extras close. Quick apps and link windows stay open.
 Saving waits for an arrangement to finish and uses one checked window list.
 An empty desk is valid. An unreadable response or failed file replacement
 leaves the previous recording intact. Both panels wait for the save to
-succeed before clearing a pending restore.
+succeed before clearing a pending restore. A desk with several windows is not
+saved while one of them is maximized or full screen, because the arrangement
+cannot be read then.
 
 Equal columns places the tiled windows left to right, then checks each
 split twice against the usable width and gaps. If placement fails, it

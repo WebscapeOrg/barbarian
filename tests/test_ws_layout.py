@@ -1963,6 +1963,34 @@ class RecordingSafety(unittest.TestCase):
                     self.assertEqual(engine.main(), 1)
                     dispatch.assert_not_called()
 
+    def test_a_desk_that_one_window_covers_keeps_its_recording(self):
+        mail, web = WindowIdentity.win("Mail", "0x1", "mail"), WindowIdentity.win("Web", "0x2", "web")
+        covering, guest = dict(web, fullscreen=1), dict(WindowIdentity.win("Pad", "0x3", "guest"), fullscreen=1)
+        for windows, arguments in [([mail, covering], []), ([mail, web, guest], []), ([mail, covering], ["--panel"])]:
+            with self.subTest(windows=windows, arguments=arguments), mock.patch.object(engine, "ANNOUNCE", True), \
+                 mock.patch.object(engine, "on_ws", return_value=windows), \
+                 mock.patch.object(engine, "without_links", lambda desk: [c for c in desk if c["class"] != "guest"]), \
+                 mock.patch.object(engine, "ws_name", return_value="Studio"), mock.patch.object(engine, "reptile_ipc") as shown, \
+                 mock.patch.object(engine.sys, "argv", ["ws-layout", "snapshot", "1", *arguments]), \
+                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(engine.main(), 1)
+                self.assertEqual((self.path.read_text(), out.getvalue()), (self.original, ""))
+                self.assertIn("Not saved: one window fills the workspace", err.getvalue())
+                self.assertEqual([call.args[:2] for call in shown.call_args_list],
+                                 [("laying", "Barbarian did not record your Studio workspace"),
+                                  ("explain", "Barbarian did not record your Studio workspace"), ("laid",)])
+
+    def test_a_window_that_covers_only_itself_or_a_floating_one_is_recorded(self):
+        alone = dict(WindowIdentity.win("Mail", "0x1", "mail"), fullscreen=1)
+        floating = dict(WindowIdentity.win("Folder", "0x2", "org.gnome.Nautilus"), floating=True)
+        for windows in ([alone], [alone, floating]):
+            with self.subTest(windows=windows), mock.patch.object(engine, "on_ws", return_value=windows), \
+                 mock.patch.object(engine, "ws_name", return_value="Desk"), contextlib.redirect_stdout(io.StringIO()), \
+                 mock.patch.object(engine, "desk_geometry", return_value={"x": 0, "y": 0, "w": 800, "h": 600}):
+                self.path.write_text(self.original)
+                self.assertEqual(engine.take_snapshot(1), 0)
+                self.assertEqual([w["class"] for w in engine.read_record(self.path)["windows"]], ["mail"])
+
     def test_empty_snapshot_reads_clients_once_under_lock(self):
         observed = []
 

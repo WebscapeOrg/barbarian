@@ -895,6 +895,8 @@ def take_snapshot(ws, *, report=True):
     # A tiled link window is read off the geometry with the rest and then pruned, the same way
     # a restore compares a desk that holds a window the recording does not.
     own = {c["address"] for c in without_links(wins)}
+    if len(own) > 1 and any(c.get("fullscreen") for c in wins):
+        return say_the_desk_is_covered(ws, name)
     tree = prune(split_tree(wins), lambda c: c["address"] in own) if wins else None
     steps = steps_from_tree(tree) if tree else []
     previous = {}
@@ -922,8 +924,6 @@ def take_snapshot(ws, *, report=True):
         print(describe(steps))
     if floats:
         print("  floating: " + ", ".join(f"{f['class']} at {f['at'][0]},{f['at'][1]}" for f in floats))
-    if any(c.get("fullscreen") for c in wins if c["address"] in own) and count > 1:
-        print("  ⚠️ a maximized window hides the arrangement; recorded left to right")
     if unknown:
         print("  ⚠️ no launch command known, so restore cannot re-open: " + ", ".join(unknown))
     if ANNOUNCE:
@@ -939,6 +939,17 @@ def take_snapshot(ws, *, report=True):
             card(f"Barbarian recorded {desk_words(ws, name)}", running)
         card_down()
     return 0
+
+
+def say_the_desk_is_covered(ws, name):
+    """A maximized window reports the whole desk as its rectangle, so the arrangement cannot be read, and a guess would
+    replace a good recording."""
+    print("Not saved: one window fills the workspace, so Barbarian cannot see how the windows stand.", file=sys.stderr)
+    if ANNOUNCE:
+        card(f"Barbarian did not record {desk_words(ws, name)}",
+             "One window fills it, so Barbarian cannot see how the windows stand. Give that window its usual size and record again.")
+        card_down()
+    return 1
 
 
 def terminals_will(runs):
@@ -2708,8 +2719,7 @@ def command():
         return restore(ws, automatic=automatic, on_visit=on_visit)
     if sys.argv[1] == "snapshot":
         if sys.argv[3:] == ["--panel"]:
-            take_snapshot(ws, report=False)
-            return report_saved_layout()
+            return take_snapshot(ws, report=False) or report_saved_layout()
         return take_snapshot(ws)
     return show(ws if ws is not None else active_ws())
 
