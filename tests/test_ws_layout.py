@@ -128,9 +128,9 @@ class Summons(unittest.TestCase):
             self.assertTrue(prefix and "." not in prefix)
 
     def test_ordinary_classes_still_go_by_class(self):
-        win = {"class": "org.gnome.Nautilus", "title": "anything"}
-        self.assertEqual(engine.launcher_for_win(win, 3),
-                         engine.launcher_for("org.gnome.Nautilus", 3))
+        win = {"class": engine.FILES, "title": "anything"}
+        self.assertTrue(engine.launcher_for_win(win, 3))
+        self.assertEqual(engine.launcher_for_win(win, 3), engine.launcher_for(engine.FILES, 3))
 
     def test_the_summons_only_applies_to_the_shell_class(self):
         """A window that merely carries Magpie's title but is not Quickshell's class must not
