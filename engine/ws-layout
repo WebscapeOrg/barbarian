@@ -57,6 +57,7 @@ import contextlib
 import fcntl
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -525,11 +526,20 @@ def set_default_split_ratio(ratio):
 
 
 def split_ratio_lua(ratio):
-    return f"hl.config({{ dwindle = {{ default_split_ratio = {max(0.1, min(1.9, ratio)):.3f} }} }})"
+    return f"hl.config({{ dwindle = {{ default_split_ratio = {ratio_text(ratio)} }} }})"
+
+
+def ratio_text(ratio):
+    return f"{max(0.1, min(1.9, ratio)):.3f}"
 
 
 def snap_path(ws):
     return os.path.join(SNAP_DIR, f"ws{ws}.json")
+
+
+def recorded_desks():
+    names = os.listdir(SNAP_DIR) if os.path.isdir(SNAP_DIR) else []
+    return sorted(int(m.group(1)) for m in (re.match(r"ws(\d+)\.json$", name) for name in names) if m)
 
 
 def ws_name(ws):
@@ -868,7 +878,9 @@ def arranging():
         except BlockingIOError:
             if not inherited:
                 raise
+        take_places_away()
         yield
+        put_places_back()
 
 
 @arranging()
@@ -2166,10 +2178,9 @@ def desks_json():
     picture = picture_geometry(g)
     names = {w_["id"]: (w_["name"] if w_["name"] and w_["name"] != str(w_["id"]) else f"Desk {w_['id']}") for w_ in wss}
     # Recorded desks that Hyprland has forgotten (a persistent desk it dropped) still show.
-    for f in os.listdir(SNAP_DIR) if os.path.isdir(SNAP_DIR) else []:
-        m = re.match(r"ws(\d+)\.json$", f)
-        if m and int(m.group(1)) not in names:
-            names[int(m.group(1))] = (read_record(os.path.join(SNAP_DIR, f)) or {}).get("name", m.group(1))
+    for ws in recorded_desks():
+        if ws not in names:
+            names[ws] = (read_record(snap_path(ws)) or {}).get("name", str(ws))
     apps = [{"class": k, "label": label_for(k)} for k in app_order()]
     return {
         "active": active_ws(),
@@ -2447,6 +2458,187 @@ def set_down(ws, lifted, moves, focused_address):
     give_focus_back(ws, focused_address)
 
 
+# ------------------------------------------------------------------ places
+# ⚠️ A RECORDED WINDOW THAT OPENS AGAIN STANDS IN ITS PLACE FROM THE FIRST MOMENT. A reseat comes a moment after
+# the opening, so the window was seen to change places. What is worked out here ahead of time, a listener in the
+# machine's Hyprland settings does while the window opens. It decides nothing itself: SNAP_DIR/.places has one
+# line for each opening that can be foreseen, and the listener takes the first line that still holds. Its columns,
+# with a tab between them:
+#
+#   desk · class · tiles of that class · tiles in all · neighbour · side · ratio · room · second · order · turn · root ratio
+#
+# The two counts are of the windows that stand there when the new one opens. The new window opens beside
+# `neighbour`, on `side`, with `ratio` as dwindle's default split ratio. `room` is the rectangle x,y,w,h that the
+# neighbour has while the new window's place is part of it, or - when the counts alone say that it has the room.
+# The last four are - unless the place is beside two windows at once, the neighbour and `second`: there the new window
+# first splits the neighbour and then goes to the root of the tree (`order` is stable when it stands first, unstable when
+# last, as `movetoroot` has it), the root is turned when `turn` says togglesplit, and gets `root ratio`.
+ROOM_TOLERANCE = 0.03       # of the desk; the gaps between the windows are part of it
+WHOLE_DESK = {"w": 1, "h": 1, "ratio": (0, 0), "tolerance": 0,
+              "out": dict.fromkeys(("left", "top", "right", "bottom"), 0),
+              "in": dict.fromkeys(("left", "top", "right", "bottom"), 0)}
+
+
+def places_path():
+    return os.path.join(SNAP_DIR, ".places")
+
+
+def take_places_away():
+    """An arrangement uses the same settings as the listener, which stays out of it while the file is away."""
+    with contextlib.suppress(FileNotFoundError):
+        os.replace(places_path(), places_path() + ".away")
+
+
+def put_places_back():
+    away = places_path() + ".away"
+    try:
+        body = "".join(line + "\n" for line in places())
+        if not body:
+            return
+        with contextlib.suppress(FileNotFoundError), open(away) as earlier:
+            if earlier.read() == body:
+                os.replace(away, places_path())
+                return
+        features.atomic_write(places_path(), body)
+    except Exception as error:   # the arrangement itself has succeeded, and a window without a place opens as before
+        print(f"ws-layout: could not work out where the next windows open: {error!r}", file=sys.stderr)
+
+
+def refresh_places():
+    if not arranging_now():
+        with arranging():
+            pass
+
+
+def places():
+    if not features.enabled("restore_layouts") or not features.enabled("reseat_reopens"):
+        return []
+    plans = {}
+    for ws in recorded_desks():
+        try:
+            plans[ws] = steps_of(read_record(snap_path(ws)) or {})
+        except ValueError as error:
+            print(f"ws-layout: {error}", file=sys.stderr)
+    if not any(plans.values()):
+        return []
+    live = clients()
+    return sorted({"\t".join(map(str, (ws, *line))) for ws, steps in plans.items()
+                   for line in places_on(steps, [c for c in live if c["workspace"]["id"] == ws and not c["floating"]])})
+
+
+def places_on(steps, tiles):
+    for seated, standing, room_of in foreseeable(as_they_stand(steps, assign(steps, without_links(tiles)), tiles), tiles):
+        if not seated or not same_arrangement(standing, *without_the_missing(steps, seated)):
+            continue
+        for seat in next_seats(steps, seated):
+            for opening in openings(steps, seat, seated, standing, room_of):
+                for klass in classes_of(steps[seat]["win"]):
+                    same = sum(c["class"] == klass and not c.get("placeholder") for c in standing)
+                    yield klass, same, len(standing), *opening
+
+
+def as_they_stand(steps, seated, tiles):
+    """Windows of one app may take each other's seats, so on a desk that stands as recorded each has the seat it stands in."""
+    plan, taker = without_the_missing(steps, seated) if seated else ([], {})
+    if any(c.get("fullscreen") for c in tiles) or not same_arrangement(tiles, plan, taker):
+        return seated
+    seat_of = {id(c): i for i, c in seated.items()}
+    return {seat_of[id(taker[i])]: step["win"] for i, step in enumerate(live_steps(tiles, seated))}
+
+
+def foreseeable(seated, tiles):
+    """The desk as it is, once one recorded window has closed, and with only one or two of them left. Nothing is worked
+    out when a window closes: an app that restarts opens again sooner. With each comes a function that says which `room`
+    a neighbour has, for a seat and the cell that the two share, or None when it cannot be known."""
+    yield seated, tiles, lambda window, seat, both: room_now(window, both, tiles, guests=len(tiles) > len(seated))
+    for gone, leaver in seated.items():
+        yield ({i: c for i, c in seated.items() if i != gone}, [c for c in tiles if c is not leaver],
+               lambda window, seat, both, gone=gone, leaver=leaver: rectangle([window, leaver]) if seat == gone else None)
+    for some in itertools.chain(itertools.combinations(seated.items(), 1), itertools.combinations(seated.items(), 2)):
+        yield dict(some), [c for _, c in some], lambda window, seat, both: None
+
+
+def room_now(window, both, tiles, guests):
+    """Where the window stands, if it has the room of both cells. A guest on the desk leaves no recorded size to compare."""
+    left, top, wide, high = rectangle(tiles)
+    x, y, w, h = room = rectangle([window])
+    now = ((x - left) / wide, (y - top) / high, w / wide, h / high)
+    return room if guests or all(abs(a - b) < ROOM_TOLERANCE for a, b in zip(now, both)) else None
+
+
+def rectangle(windows):
+    (left, right), (top, bottom) = extent(windows, 0), extent(windows, 1)
+    return left, top, right - left, bottom - top
+
+
+def next_seats(steps, seated):
+    """The seat that the next window of each app gets. None while a placeholder keeps one: its own button opens the app there."""
+    kept = {app_identity(c) for c in seated.values() if c.get("placeholder")}
+    free = {}
+    for i, s in enumerate(steps):
+        if i not in seated and app_identity(s["win"]) not in kept:
+            free.setdefault(app_identity(s["win"]), i)
+    return free.values()
+
+
+def classes_of(win):
+    """Every class under which a recorded app may come back. The shell's own class names no app."""
+    app = summons_title(win)
+    standalone = [klass for klass, name in STANDALONE_SUMMONS_CLASSES.items() if name == app]
+    return [klass for klass in standalone or [win["class"]]
+            if klass and klass != PLACEHOLDER_CLASS and not re.search(r"[\t\n]", klass)]
+
+
+def openings(steps, seat, seated, standing, room_of):
+    newcomer = {}
+    plan, taker = without_the_missing(steps, {**seated, seat: newcomer})
+    cells = {id(taker[i]): cell for i, cell in enumerate(cells_of(plan))}
+    mine, others = cells.pop(id(newcomer)), sorted(((c, cells[id(c)]) for c in seated.values()), key=lambda other: other[1])
+    if len(others) == len(standing) == 2 and beside(others[1][1], others[0][1])[0]:
+        yield beside_the_two(mine, *others)
+        return
+    for window, cell in others:
+        side, share = beside(mine, cell)
+        if not side:
+            continue
+        room = room_of(window, seat, joined(mine, cell)) if len(standing) > 1 else "-"
+        if room:
+            yield window["address"], side, ratio_text(2 * share), ",".join(map(str, room)), "-", "-", "-", "-"
+
+
+def cells_of(steps):
+    """The part of the desk that each step's window has, as left, top, width and height between 0 and 1."""
+    rects, _, _ = unit_layout(tree_from_steps(steps), WHOLE_DESK)
+    return [rects[id(s["win"])] for s in steps]
+
+
+def joined(one, other):
+    left, top = min(one[0], other[0]), min(one[1], other[1])
+    return left, top, max(one[0] + one[2], other[0] + other[2]) - left, max(one[1] + one[3], other[1] + other[3]) - top
+
+
+def beside(mine, other):
+    """On which side of `other` this cell lies when the two make one rectangle, and the share of the left/top one."""
+    for axis, before, after in ((0, "l", "r"), (1, "u", "d")):
+        across = 1 - axis
+        if any(abs(mine[i] - other[i]) > 1e-6 for i in (across, across + 2)):
+            continue
+        first, second = sorted((mine, other), key=lambda cell: cell[axis])
+        if abs(first[axis] + first[axis + 2] - second[axis]) < 1e-6:
+            return before if first is mine else after, first[axis + 2] / (first[axis + 2] + second[axis + 2])
+    return None, None
+
+
+def beside_the_two(mine, first, second):
+    side, share = beside(second[1], first[1])
+    side_by_side = round(mine[3], 6) == 1
+    axis = 0 if side_by_side else 1
+    stands_first = mine[axis] < 1e-6
+    turn = "-" if side_by_side == (side == "r") else "togglesplit"
+    return (first[0]["address"], side, ratio_text(2 * share), "-", second[0]["address"], "stable" if stands_first else "unstable", turn,
+            ratio_text(2 * (mine[axis + 2] if stands_first else 1 - mine[axis + 2])))
+
+
 def main():
     try:
         return command()
@@ -2470,7 +2662,10 @@ def report_saved_layout():
 def command():
     global ANNOUNCE
     if len(sys.argv) >= 2 and sys.argv[1] == "features":
-        return features.command(sys.argv[2:])
+        result = features.command(sys.argv[2:])
+        if len(sys.argv) > 2:
+            refresh_places()
+        return result
     automatic = "--automatic" in sys.argv
     on_visit = "--on-visit" in sys.argv
     sys.argv = [a for a in sys.argv if a not in ("--automatic", "--on-visit")]

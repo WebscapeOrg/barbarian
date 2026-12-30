@@ -11,6 +11,7 @@ import importlib.util
 import contextlib
 from importlib.machinery import SourceFileLoader
 import io
+import itertools
 import copy
 import json
 import os
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+from typing import NamedTuple
 from unittest import mock
 
 sys.dont_write_bytecode = True   # the loader would otherwise cache a .pyc beside the engine
@@ -29,6 +31,7 @@ loader = SourceFileLoader("ws_layout", str(ENGINE))
 spec = importlib.util.spec_from_loader("ws_layout", loader)
 engine = importlib.util.module_from_spec(spec)
 loader.exec_module(engine)
+places = engine.places
 
 
 def setUpModule():
@@ -37,7 +40,8 @@ def setUpModule():
     directory = pathlib.Path(temporary.name)
     for module, key, path in [(engine.features, "SETTINGS_FILE", directory / "features.json"),
                               (engine, "QUICK_APPS_FILE", str(directory / "quick-apps.json")),
-                              (engine, "SNAP_DIR", str(directory / "snapshots"))]:
+                              (engine, "SNAP_DIR", str(directory / "snapshots")),
+                              (engine, "places", lambda: [])]:
         patcher = mock.patch.object(module, key, path)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
@@ -1223,13 +1227,33 @@ class PaperDesk:
     def set_ratio(self, ratio):
         self.ratio = min(max(ratio, 0.1), 1.9)
 
+    def open_in_place(self, window, place):
+        """What the listener does with a line of .places while the window opens."""
+        self.focused, self.side, self.ratio = place.neighbour, place.side, float(place.ratio)
+        self.open(window)
+        self.ratio = 1.0
+        if place.order != "-":
+            self.move_to_root(window["address"], stable=place.order == "stable")
+            self.tree[0] = {"v": "h", "h": "v"}[self.tree[0]] if place.turn == "togglesplit" else self.tree[0]
+            self.tree[3] = float(place.root_ratio) / 2
+
+    def move_to_root(self, address, stable):
+        """Hyprland's moveToRoot: the window and what stands on the other side of the root change places."""
+        root = self.tree
+        mine = 1 if address in [c["address"] for c in engine.leaves(root[1])] else 2
+        parent = root[mine]
+        leaf = 1 if parent[1][1]["address"] == address else 2
+        parent[leaf], root[3 - mine] = root[3 - mine], parent[leaf]
+        if stable:
+            root[1], root[2] = root[2], root[1]
+
 
 def without(tree, window):
     return engine.prune(tree, lambda c: c["address"] != window["address"])
 
 
-class SeatingOnPaper(unittest.TestCase):
-    """What a desk looks like after a reseat, for every shape of up to four windows."""
+class OnPaper:
+    """Desks of every shape, and what a reseat makes of one."""
 
     def shapes(self, windows):
         if len(windows) == 1:
@@ -1266,6 +1290,10 @@ class SeatingOnPaper(unittest.TestCase):
 
     def windows(self, names):
         return [{"class": name[0], "title": name, "address": f"0x{i}"} for i, name in enumerate(names)]
+
+
+class SeatingOnPaper(OnPaper, unittest.TestCase):
+    """What a desk looks like after a reseat, for every shape of up to four windows."""
 
     def beside_one(self, tree, window):
         if tree[0] == "leaf":
@@ -1520,6 +1548,275 @@ class SeatingOnPaper(unittest.TestCase):
         self.reseat(recorded, desk, "b")
         self.assertEqual(engine.leaves(desk.tree)[0]["title"], "a")
         self.assertEqual(len(engine.leaves(desk.tree)), 4)
+
+
+class Place(NamedTuple):
+    desk: str
+    window_class: str
+    same: str
+    tiled: str
+    neighbour: str
+    side: str
+    ratio: str
+    room: str
+    second: str
+    order: str
+    turn: str
+    root_ratio: str
+
+
+class PlacesForTheNextWindows(OnPaper, unittest.TestCase):
+    """.places says ahead of time where a recorded window opens, so that a reseat finds it in its place."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="barbarian-places-")
+        self.addCleanup(temporary.cleanup)
+        self.folder = pathlib.Path(temporary.name)
+        self.table = self.folder / ".places"
+        self.desk, self.switched_off = PaperDesk(None, None), set()
+        for name, value in {"SNAP_DIR": temporary.name, "places": places,
+                            "clients": lambda: [dict(c, workspace={"id": 1}) for c in self.desk.windows()]}.items():
+            patcher = mock.patch.object(engine, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(engine.features, "enabled", side_effect=lambda key: key not in self.switched_off)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def record(self, tree, ws=1):
+        windows = [{"class": s["win"]["class"], "title": s["win"].get("title", ""), "after": s["after"], "side": s["side"],
+                    "share": s["share"]} for s in engine.steps_from_tree(tree)]
+        (self.folder / f"ws{ws}.json").write_text(json.dumps({"workspace": ws, "format": 2, "windows": windows}))
+
+    def arrange(self):
+        with engine.arranging():
+            pass
+        return [Place(*line.split("\t")) for line in self.table.read_text().splitlines()] if self.table.exists() else []
+
+    def place_that_holds(self, lines, window_class):
+        tiles = self.desk.places()
+        for place in lines:
+            neighbour = next((c for c in tiles if c["address"] == place.neighbour), None)
+            if (place.window_class == window_class and neighbour and place.tiled == str(len(tiles))
+                    and place.same == str(sum(c["class"] == window_class for c in tiles))
+                    and place.room in ("-", ",".join(map(str, neighbour["at"] + neighbour["size"])))
+                    and (place.second == "-" or any(c["address"] == place.second and c["at"] > neighbour["at"] for c in tiles))):
+                return place
+        return None
+
+    def assert_opens_in_place(self, lines, recorded, newcomer):
+        place = self.place_that_holds(lines, newcomer["class"])
+        self.assertIsNotNone(place, (engine.leaves(recorded), newcomer, lines))
+        self.desk.open_in_place(newcomer, place)
+        self.assertEqual(self.picture(self.desk.tree), self.picture(recorded))
+
+    def assert_a_reseat_finds_nothing_to_do(self, recorded, klass):
+        before = copy.deepcopy(self.desk.tree)
+        self.desk.lifted, self.desk.requests, self.desk.nudged = [], 0, 0
+        self.reseat(recorded, self.desk, klass)
+        self.assertEqual((self.desk.tree, self.desk.lifted, self.desk.requests, self.desk.nudged), (before, [], 0, 0))
+
+    def test_every_window_beside_one_or_two_others_opens_again_in_its_place(self):
+        for names in ("ab", "abc"):
+            windows = self.windows(names)
+            for recorded in self.shapes(windows):
+                self.record(recorded)
+                for newcomer in windows:
+                    for written_after_it_closed in (False, True):
+                        with self.subTest(recorded=recorded, newcomer=newcomer["title"], after=written_after_it_closed):
+                            self.desk = PaperDesk(without(recorded, newcomer) if written_after_it_closed else recorded, None)
+                            lines = self.arrange()
+                            self.desk.close(newcomer["address"])
+                            self.assert_opens_in_place(lines, recorded, newcomer)
+                            self.assert_a_reseat_finds_nothing_to_do(recorded, newcomer["class"])
+
+    def test_where_a_place_is_not_always_known_a_line_is_right_or_not_there(self):
+        """Beside three others, and for one of two windows of an app that stand in a row with another."""
+        opened = missing = 0
+        for names in ("abcd", "aab", "aba", "abb"):
+            windows = self.windows(names)
+            for recorded in self.shapes(windows):
+                self.record(recorded)
+                for newcomer, written_after_it_closed in itertools.product(windows, (False, True)):
+                    with self.subTest(recorded=recorded, newcomer=newcomer["address"], after=written_after_it_closed):
+                        self.desk = PaperDesk(without(recorded, newcomer) if written_after_it_closed else recorded, None)
+                        lines = self.arrange()
+                        self.desk.close(newcomer["address"])
+                        if not self.place_that_holds(lines, newcomer["class"]):
+                            missing += 1
+                            continue
+                        self.assert_opens_in_place(lines, recorded, newcomer)
+                        self.reseat(recorded, self.desk, newcomer["class"])
+                        self.assertEqual(self.picture(self.desk.tree), self.picture(recorded))
+                        opened += 1
+        self.assertGreater(opened, missing)
+
+    def test_when_two_of_four_have_closed_the_first_that_opens_stands_right_or_as_before(self):
+        opened = 0
+        windows = self.windows("abcd")
+        for recorded in self.shapes(windows):
+            self.record(recorded)
+            self.desk = PaperDesk(recorded, None)
+            lines = self.arrange()
+            for newcomer, missing in itertools.permutations(windows, 2):
+                with self.subTest(recorded=recorded, newcomer=newcomer["title"], missing=missing["title"]):
+                    self.desk = PaperDesk(recorded, None)
+                    self.desk.close(newcomer["address"])
+                    self.desk.close(missing["address"])
+                    if self.place_that_holds(lines, newcomer["class"]):
+                        self.assert_opens_in_place(lines, without(recorded, missing), newcomer)
+                        opened += 1
+        self.assertGreater(opened, 0)
+
+    def beside_a_stack(self):
+        editor, upper, lower = self.windows(["editor", "web", "web"])
+        self.record(["v", ["leaf", editor], ["h", ["leaf", upper], ["leaf", lower], 0.5], 0.5])
+        return editor, upper, lower
+
+    def test_the_line_for_a_stack_says_what_goes_to_the_root(self):
+        editor, upper, lower = self.beside_a_stack()
+        self.desk = PaperDesk(["h", ["leaf", upper], ["leaf", lower], 0.5], None)
+        self.assertIn(Place("1", "e", "0", "2", upper["address"], "d", "1.000", "-", lower["address"], "stable", "togglesplit", "1.000"), self.arrange())
+
+    def test_a_window_that_opens_after_one_of_the_stack_has_closed_too_stands_beside_the_other(self):
+        editor, upper, lower = self.beside_a_stack()
+        self.desk = PaperDesk(["v", ["leaf", editor], ["h", ["leaf", upper], ["leaf", lower], 0.5], 0.5], None)
+        lines = self.arrange()
+        for gone in (editor, lower):
+            self.desk.close(gone["address"])
+        self.assert_opens_in_place(lines, ["v", ["leaf", editor], ["leaf", upper], 0.5], editor)
+
+    def test_a_guest_that_has_closed_again_changes_nothing(self):
+        editor, upper, lower = self.beside_a_stack()
+        guest = {"class": "terminal", "title": "guest", "address": "0x9"}
+        self.desk = PaperDesk(["v", ["leaf", editor], ["h", ["leaf", upper], ["leaf", lower], 0.5], 0.5], upper["address"])
+        self.desk.open(guest)
+        lines = self.arrange()
+        for gone in (guest, editor):
+            self.desk.close(gone["address"])
+        self.assert_opens_in_place(lines, ["v", ["leaf", editor], ["h", ["leaf", upper], ["leaf", lower], 0.5], 0.5], editor)
+
+    def test_beside_a_stack_with_a_guest_on_the_desk_nothing_is_foreseen(self):
+        editor, upper, lower = self.beside_a_stack()
+        guest = {"class": "terminal", "title": "guest", "address": "0x9"}
+        self.desk = PaperDesk(["h", ["leaf", upper], ["leaf", lower], 0.5], upper["address"])
+        self.desk.open(guest)
+        self.assertIsNone(self.place_that_holds(self.arrange(), "e"))
+
+    def test_beside_one_window_a_guest_does_not_matter(self):
+        editor, web = self.windows(["editor", "web"])
+        guest = {"class": "terminal", "title": "guest", "address": "0x9"}
+        self.record(["v", ["leaf", editor], ["leaf", web], 0.4])
+        self.desk = PaperDesk(["leaf", web], web["address"])
+        self.desk.open(guest)
+        place = self.place_that_holds(self.arrange(), "e")
+        self.assertEqual((place.neighbour, place.side, place.ratio, place.tiled), (web["address"], "l", "0.800", "2"))
+
+    def test_the_middle_one_of_three_columns_opens_beside_the_one_that_took_its_room(self):
+        first, middle, last = windows = self.windows("abc")
+        recorded = ["v", ["leaf", first], ["v", ["leaf", middle], ["leaf", last], 0.5], 0.4]
+        self.record(recorded)
+        for tree, neighbour in ((recorded, last), (["v", ["v", ["leaf", first], ["leaf", middle], 4 / 7], ["leaf", last], 0.7], first)):
+            with self.subTest(neighbour=neighbour["title"]):
+                self.desk = PaperDesk(tree, None)
+                lines = self.arrange()
+                self.desk.close(middle["address"])
+                self.assertEqual(self.place_that_holds(lines, "b").neighbour, neighbour["address"])
+                self.assert_opens_in_place(lines, recorded, middle)
+
+    def test_a_line_that_no_longer_holds_is_seen(self):
+        first, middle, last = self.windows("abc")
+        self.record(["v", ["leaf", first], ["v", ["leaf", middle], ["leaf", last], 0.5], 0.4])
+        self.desk = PaperDesk(["v", ["leaf", first], ["leaf", last], 0.4], None)
+        lines = self.arrange()
+        self.assertIsNotNone(self.place_that_holds(lines, "b"))
+        self.desk.tree[3] = 0.6
+        self.assertIsNone(self.place_that_holds(lines, "b"))
+
+    def test_two_seats_of_one_app(self):
+        """The first one is free, then the second; a third window of the app has no place."""
+        editor, upper, lower = self.beside_a_stack()
+        for tree, expected in ((["leaf", editor], (editor["address"], "r", "0", "1")),
+                               (["v", ["leaf", editor], ["leaf", upper], 0.5], (upper["address"], "d", "1", "2")),
+                               (["v", ["leaf", editor], ["h", ["leaf", upper], ["leaf", lower], 0.5], 0.5], None)):
+            with self.subTest(expected=expected):
+                self.desk = PaperDesk(tree, None)
+                place = self.place_that_holds(self.arrange(), "w")
+                self.assertEqual(place and (place.neighbour, place.side, place.same, place.tiled), expected)
+
+    def test_a_second_window_of_an_app_with_one_seat_has_no_place(self):
+        editor, web = self.windows(["editor", "web"])
+        self.record(["v", ["leaf", editor], ["leaf", web], 0.4])
+        self.desk = PaperDesk(["v", ["leaf", editor], ["leaf", web], 0.4], None)
+        self.assertIsNone(self.place_that_holds(self.arrange(), "e"))
+
+    def test_a_recorded_app_may_come_back_under_another_class(self):
+        for klass, others in (("org.quickshell", {"clear-cut-calendar", "magpie-calendar"}), ("magpie-calendar", {"clear-cut-calendar", "magpie-calendar"})):
+            with self.subTest(recorded=klass):
+                self.record(["v", ["leaf", {"class": klass, "title": "Magpie Calendar"}], ["leaf", {"class": "web", "title": "web"}], 0.4])
+                self.desk = PaperDesk(["leaf", {"class": "web", "title": "web", "address": "0x1"}], None)
+                self.assertEqual({place.window_class for place in self.arrange()}, others)
+
+    def test_a_placeholder_keeps_its_seat_and_its_app_has_no_other(self):
+        editor, upper, lower = self.beside_a_stack()
+        self.desk = PaperDesk(["v", ["leaf", editor], ["leaf", dict(upper, placeholder="ab12cd")], 0.5], None)
+        self.assertIsNone(self.place_that_holds(self.arrange(), "w"))
+
+    def test_windows_that_stand_otherwise_than_recorded_give_no_place(self):
+        first, middle, last = self.windows("abc")
+        self.record(["v", ["leaf", first], ["v", ["leaf", middle], ["leaf", last], 0.5], 0.4])
+        self.desk = PaperDesk(["v", ["leaf", last], ["leaf", first], 0.6], None)
+        self.assertIsNone(self.place_that_holds(self.arrange(), "b"))
+
+    def test_the_switches_and_a_damaged_recording(self):
+        editor, upper, lower = self.beside_a_stack()
+        self.desk = PaperDesk(["h", ["leaf", upper], ["leaf", lower], 0.5], None)
+        (self.folder / "ws2.json").write_text("{")
+        for switch in ("restore_layouts", "reseat_reopens"):
+            self.switched_off = {switch}
+            self.assertEqual(self.arrange(), [])
+        self.switched_off = set()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertTrue(self.arrange())
+        self.assertIn("ws2.json", said.getvalue())
+
+    def test_switching_the_feature_off_takes_the_places_away_at_once(self):
+        editor, upper, lower = self.beside_a_stack()
+        self.desk = PaperDesk(["h", ["leaf", upper], ["leaf", lower], 0.5], None)
+        self.assertTrue(self.arrange())
+
+        def switch_off(arguments):
+            self.switched_off = {arguments[0]}
+            return 0
+
+        with mock.patch.object(engine.features, "command", side_effect=switch_off), \
+             mock.patch.object(sys, "argv", ["ws-layout", "features", "reseat_reopens", "false"]):
+            self.assertEqual(engine.command(), 0)
+        self.assertFalse(self.table.exists())
+
+    def test_the_table_is_away_while_windows_are_arranged(self):
+        editor, upper, lower = self.beside_a_stack()
+        self.desk = PaperDesk(["h", ["leaf", upper], ["leaf", lower], 0.5], None)
+        self.arrange()
+        written = self.table.stat()
+        with engine.arranging():
+            self.assertFalse(self.table.exists())
+        self.assertEqual((self.table.stat().st_ino, self.table.stat().st_mtime_ns), (written.st_ino, written.st_mtime_ns),
+                         "nothing changed, so nothing was written")
+        self.desk.close(lower["address"])
+        self.arrange()
+        self.assertNotEqual(self.table.stat().st_ino, written.st_ino)
+        with self.assertRaises(OSError), engine.arranging():
+            raise OSError("interrupted")
+        self.assertFalse(self.table.exists())
+
+    def test_a_desk_that_cannot_be_read_leaves_no_table_and_fails_nothing(self):
+        self.beside_a_stack()
+        for error in (ValueError("no answer"), ZeroDivisionError("no answer")):
+            with self.subTest(error=error), mock.patch.object(engine, "clients", side_effect=error), \
+                 contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(self.arrange(), [])
+            self.assertIn("no answer", said.getvalue())
 
 
 class RestoreSelection(unittest.TestCase):
