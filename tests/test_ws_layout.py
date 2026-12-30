@@ -559,6 +559,26 @@ class AccountLaunchers(unittest.TestCase):
         self.assertIsNone(engine.launcher_or_recorded(win, 3))
 
 
+class TheFileManager(unittest.TestCase):
+    """Omarchy 4.6 takes Nautilus away and brings its own Files, whose windows have another class."""
+
+    def engine_with(self, installed):
+        fresh = importlib.util.module_from_spec(spec)
+        with mock.patch("shutil.which", lambda name, *_, **__: f"/usr/bin/{name}" if name == installed else None):
+            loader.exec_module(fresh)
+        return fresh
+
+    def test_files_is_the_file_manager_that_is_installed(self):
+        for installed, klass, command in (("nautilus", "org.gnome.Nautilus", "nautilus --new-window"), ("folio", "folio", "folio")):
+            with self.subTest(installed):
+                fresh = self.engine_with(installed)
+                self.assertEqual([name for name in fresh.app_order() if fresh.label_for(name) == "Files"], [klass])
+                self.assertEqual(fresh.launcher_for(klass, 3), f"uwsm-app -- {command} {os.path.expanduser('~/Downloads')}")
+
+    def test_a_window_of_either_one_is_called_files(self):
+        self.assertEqual([engine.label_for(klass) for klass in ("org.gnome.Nautilus", "folio")], ["Files", "Files"])
+
+
 class LocalLaunchers(unittest.TestCase):
     def test_machine_local_launcher_label_and_picker_entry(self):
         klass = "chrome-private.example.test__-Default"

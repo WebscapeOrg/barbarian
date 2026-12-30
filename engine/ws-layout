@@ -62,6 +62,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -162,6 +163,10 @@ def read_local_launchers():
 
 LOCAL_LAUNCHERS = read_local_launchers()
 
+# Omarchy 4.6 takes Nautilus away and brings its own Files, whose windows have the class folio.
+HAS_NAUTILUS = shutil.which("nautilus") is not None
+FILES = "org.gnome.Nautilus" if HAS_NAUTILUS else "folio"
+
 LAUNCHERS = {
     "chrome-mermaid.ai__app_dashboard-Default":
         "omarchy-launch-webapp 'https://mermaid.ai/app/dashboard' --profile-directory=Default",
@@ -173,7 +178,7 @@ LAUNCHERS = {
     # Downloads, not Home: it is the folder both of Dave's recorded Files windows are showing and
     # the one his SUPER+F bind opens. A restored window that came back on a different folder would
     # be the layout restored and the desk still wrong.
-    "org.gnome.Nautilus": f"uwsm-app -- nautilus --new-window {os.path.expanduser('~/Downloads')}",
+    FILES: f"uwsm-app -- {'nautilus --new-window' if HAS_NAUTILUS else 'folio'} {os.path.expanduser('~/Downloads')}",
     # The two remote desktops (2026-09-01, from the MacBook's first login replay: "the
     # Remmina on JSE and the NoMachine on Mac did not load themselves"). Remmina reopens
     # its main window — a recorded session window cannot be reopened into a session, and
@@ -1986,6 +1991,7 @@ LABELS = {
     "com.rtosta.zapzap": "WhatsApp",
     "bluebubbles": "Messages",
     "org.gnome.Nautilus": "Files",
+    "folio": "Files",
     "google-chrome": "Chrome",
     "Nxplayer.bin": "NoMachine",
     "org.remmina.Remmina": "Remmina",
@@ -2006,7 +2012,7 @@ HOSTS = {
 APP_ORDER = [
     "chrome-mail.google.com__mail_-Profile_1", "chrome-calendar.google.com__calendar_r_week-Profile_1",
     "chrome-mail.google.com__mail_-Default", "chrome-calendar.google.com__calendar_r_week-Default",
-    "com.rtosta.zapzap", "bluebubbles", "org.gnome.Nautilus", "google-chrome", "Nxplayer.bin",
+    "com.rtosta.zapzap", "bluebubbles", FILES, "google-chrome", "Nxplayer.bin",
     "org.remmina.Remmina", "chrome-mermaid.ai__app_dashboard-Default",
 ]
 
