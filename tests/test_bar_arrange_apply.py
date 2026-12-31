@@ -207,11 +207,11 @@ os.replace = interrupt
     def config(self):
         return json.loads(self.shell.read_text())
 
-    def install_manifest(self, wid, kinds):
+    def install_manifest(self, wid, kinds, **more):
         plugin = self.home / ".config/omarchy/plugins" / wid
         plugin.mkdir(parents=True)
         manifest = {"schemaVersion": 1, "id": wid, "name": wid, "version": "1.0.0",
-                    "kinds": kinds, "entryPoints": {}}
+                    "kinds": kinds, "entryPoints": {}, **more}
         (plugin / "manifest.json").write_text(json.dumps(manifest) + "\n")
 
     def show_entry(self, entry, plugins=None):
@@ -246,8 +246,8 @@ os.replace = interrupt
         self.assertEqual(self.ids("right")[:2], ["omarchy.clock", "omarchy.power"])
         self.assertEqual(self.parked()["right"], [])
 
-    def test_hiding_a_service_panel_or_overlay_keeps_the_plugin_enabled(self):
-        for kind in ("service", "panel", "overlay"):
+    def test_hiding_the_icon_of_a_plugin_that_does_more_keeps_it_enabled(self):
+        for kind in ("service", "panel", "overlay", "menu", "a-kind-of-a-later-omarchy"):
             with self.subTest(kind=kind):
                 wid = f"test.{kind}"
                 entry = {"id": wid, "refreshIntervalSec": 120, "nested": {"keep": True}}
@@ -259,12 +259,74 @@ os.replace = interrupt
                 self.assertEqual(self.parked()["right"][0]["entry"], entry)
 
     def test_hiding_a_bar_only_widget_adds_no_plugin_entry(self):
-        entry = {"id": "test.widget", "setting": "kept"}
-        self.show_entry(entry)
-        self.install_manifest(entry["id"], ["bar-widget"])
-        result = self.run_apply("R:test.widget:hidden")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("plugins", self.config())
+        for number, kinds in enumerate((["bar-widget"], ["bar-widget", None], ["bar-widget", ""])):
+            with self.subTest(kinds=kinds):
+                wid = f"test.widget{number}"
+                self.show_entry({"id": wid, "setting": "kept"})
+                self.install_manifest(wid, kinds)
+                result = self.run_apply(f"R:{wid}:hidden")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("plugins", self.config())
+
+    def switch_off_in_omarchy(self, wid, original=None):
+        """What Omarchy's PluginRegistry does with a plugin that stands in plugins[] alone."""
+        config = self.config()
+        config["plugins"] = [item for item in config["plugins"] if item["id"] != wid]
+        if original:
+            config["disabledPlugins"].remove(original)
+            config["cloneSourceRestores"].remove(wid)
+        self.shell.write_text(json.dumps(config, indent=2) + "\n")
+
+    def assert_stays_off(self, wid):
+        before = self.shell.read_bytes()
+        self.assertEqual(self.run_apply("--repair-hidden", "--check").returncode, 0)
+        self.assertEqual(self.run_apply("--repair-hidden").returncode, 0)
+        self.assertEqual(self.shell.read_bytes(), before)
+        self.assertEqual(self.run_apply(f"R:{wid}:hidden", "R:omarchy.clock").returncode, 0)
+        self.assertEqual(self.run_apply("R:omarchy.clock", "R:omarchy.power").returncode, 0)
+        self.assertEqual(self.config()["plugins"], [])
+        self.assertEqual(self.run_apply("--repair-hidden", "--check").returncode, 0)
+
+    def test_a_hidden_plugin_that_was_switched_off_in_omarchy_stays_off(self):
+        self.show_entry({"id": "test.service"})
+        self.install_manifest("test.service", ["bar-widget", "service"])
+        self.assertEqual(self.run_apply("R:test.service:hidden").returncode, 0)
+        self.switch_off_in_omarchy("test.service")
+        self.assert_stays_off("test.service")
+
+    def test_a_plugin_hidden_by_an_older_version_is_marked_before_it_is_switched_off(self):
+        self.write({**copy.deepcopy(STOCK), "plugins": [{"id": "test.service"}]},
+                   {"right": [{"index": 0, "entry": {"id": "test.service"}}]})
+        self.install_manifest("test.service", ["bar-widget", "service"])
+        before = self.shell.read_bytes()
+        self.assertEqual(self.run_apply("--repair-hidden", "--check").returncode, 10)
+        self.assertEqual(self.run_apply("--repair-hidden").returncode, 0)
+        self.assertEqual(self.shell.read_bytes(), before)
+        self.assertEqual(self.run_apply("--repair-hidden", "--check").returncode, 0)
+        self.switch_off_in_omarchy("test.service")
+        self.assert_stays_off("test.service")
+
+    def test_a_hidden_clone_is_on_exactly_while_its_original_is_off(self):
+        self.show_entry({"id": "test.menu"})
+        self.install_manifest("test.menu", ["menu", "bar-widget"], omarchy={"clonedFrom": "omarchy.menu"})
+        config = {**self.config(), "disabledPlugins": ["omarchy.menu"], "cloneSourceRestores": ["test.menu"]}
+        self.shell.write_text(json.dumps(config) + "\n")
+        self.assertEqual(self.run_apply("R:test.menu:hidden").returncode, 0)
+        self.assertEqual(self.config()["plugins"], [{"id": "test.menu"}])
+        self.switch_off_in_omarchy("test.menu")
+        self.assertEqual(self.run_apply("--repair-hidden", "--check").returncode, 10)
+        self.assertEqual(self.run_apply("--repair-hidden").returncode, 0)
+        self.assertEqual(self.config()["plugins"], [{"id": "test.menu"}])
+        self.switch_off_in_omarchy("test.menu", original="omarchy.menu")
+        self.assert_stays_off("test.menu")
+
+    def test_a_hidden_clone_stays_off_when_its_original_is_off_for_another_reason(self):
+        for restores in ([], ["test.other"]):
+            with self.subTest(restores=restores):
+                self.write({**copy.deepcopy(STOCK), "plugins": [], "disabledPlugins": ["omarchy.menu"], "cloneSourceRestores": restores},
+                           {"right": [{"index": 0, "entry": {"id": f"test.menu{len(restores)}"}, "keptOn": True}]})
+                self.install_manifest(f"test.menu{len(restores)}", ["menu", "bar-widget"], omarchy={"clonedFrom": "omarchy.menu"})
+                self.assert_stays_off(f"test.menu{len(restores)}")
 
     def test_a_non_string_kind_member_does_not_hide_a_service_kind(self):
         entry = {"id": "test.service"}
@@ -326,26 +388,28 @@ os.replace = interrupt
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.config()["plugins"], [{"id": entry["id"]}])
 
-    def test_repair_hidden_adds_only_missing_service_ids_and_is_quiet_when_done(self):
+    def test_repair_hidden_adds_only_the_missing_plugins_that_do_more_and_is_quiet_when_done(self):
         existing = {"id": "test.existing", "setting": "top-level"}
         layout = copy.deepcopy(STOCK)
         layout["plugins"] = [existing]
         hidden = {"left": [], "center": [], "right": [
             {"index": 0, "entry": {"id": "test.widget"}},
             {"index": 4, "entry": {"id": "test.service", "setting": "kept"}},
+            {"index": 5, "entry": {"id": "test.menu"}},
             {"index": 7, "entry": {"id": "test.existing", "setting": "sidecar"}},
         ]}
         self.write(layout, hidden=hidden)
         for wid, kinds in (("test.service", ["bar-widget", "service"]),
+                           ("test.menu", ["menu", "bar-widget"]),
                            ("test.widget", ["bar-widget"]),
                            ("test.existing", ["bar-widget", "panel"])):
             self.install_manifest(wid, kinds)
-        hidden_before = self.hidden.read_text()
         result = self.run_apply("--repair-hidden")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.config()["plugins"], [existing, {"id": "test.service"}])
-        self.assertEqual(self.hidden.read_text(), hidden_before)
-        shell_before = self.shell.read_text()
+        self.assertEqual(self.config()["plugins"], [existing, {"id": "test.service"}, {"id": "test.menu"}])
+        marked = [row if row["entry"]["id"] == "test.widget" else {**row, "keptOn": True} for row in hidden["right"]]
+        self.assertEqual(self.parked(), {**hidden, "right": marked})
+        shell_before, hidden_before = self.shell.read_text(), self.hidden.read_text()
         result = self.run_apply("--repair-hidden")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.shell.read_text(), shell_before)

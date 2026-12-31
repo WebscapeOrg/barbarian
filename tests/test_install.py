@@ -220,7 +220,7 @@ class Install(unittest.TestCase):
         self.assertEqual(json.loads(sidecar.read_text()), {
             "centerBegin": [{"index": 2, "entry": {"id": "magpie-calendar", "size": 4}}],
             "centerEnd": [{"index": 0, "entry": {"id": "magpie-mail"}},
-                          {"index": 2, "entry": {"id": "atlas.arrange"}}]})
+                          {"index": 2, "entry": {"id": "atlas.arrange"}, "keptOn": True}]})
 
     def test_a_widget_hidden_under_an_old_name_takes_the_new_one(self):
         """#7371: Skylark became Magpie Calendar. Its hidden entry keeps its spot and settings,

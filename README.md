@@ -276,12 +276,13 @@ The shortcut stays available if the desktop cannot confirm that move.
   model, riding the same IPC target.
   On close it writes the new order straight into Omarchy's `shell.json` (whole
   entries move, so each widget's per-widget settings travel with it) and parks
-  hidden widget ids in `~/.config/omarchy/bar-hidden.json`. Hiding a plugin whose manifest also
-  declares a service, panel or overlay keeps its id in `shell.json`'s top-level `plugins[]`,
-  so the app stays enabled without a second copy of its settings; an existing entry is preserved
+  hidden widget ids in `~/.config/omarchy/bar-hidden.json`. Hiding a plugin that is more than its
+  button, such as one with a menu, a service, a panel or an overlay, keeps its id in `shell.json`'s
+  top-level `plugins[]`, so it stays enabled without a second copy of its settings; an existing entry is preserved
   without a duplicate, and uninstalling removes the id again. The installer also repairs
   already-hidden entries when the screen and panel are free, so an update restores apps that
-  were switched off before this fix.
+  were switched off before this fix. A hidden plugin that you switch off in Omarchy stays off: `"keptOn"` in its row of
+  `bar-hidden.json` says that its id was there, and for a clone of a built-in plugin Omarchy's own `cloneSourceRestores` tells.
   The installer keeps a short list of
   plugins that changed their id (Skylark, now `magpie-calendar`; Magpie, now `magpie-mail`) and renames their
   hidden entries to match, so showing one again brings back the renamed plugin. If the write
