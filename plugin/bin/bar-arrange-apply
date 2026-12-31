@@ -186,7 +186,7 @@ def manifest_id(manifest):
         return None
     return wid
 
-def plugin_kinds_by_id():
+def plugins_by_id():
     root = os.path.expanduser("~/.config/omarchy/plugins")
     try:
         names = sorted(name for name in os.listdir(root) if not name.startswith("."))
@@ -201,7 +201,7 @@ def plugin_kinds_by_id():
             continue
         wid = manifest_id(manifest)
         if wid is not None:
-            found[wid] = manifest["kinds"]
+            found[wid] = manifest
     return found
 
 parked_in = {ln: [] for ln in LANES}
@@ -218,35 +218,53 @@ if os.path.exists(side):
     for lane, key in KEYS.items():
         parked_in[lane if lane in LANES else "C"].extend(hidden_layout.get(key, []))
 
-hidden_kinds = plugin_kinds_by_id() if repair_hidden or any(hid for _, _, hid in want) else {}
+installed = plugins_by_id() if repair_hidden or any(hid for _, _, hid in want) else {}
 
 
 # Invariant: the rule of Omarchy's own PluginRegistry. A plugin that is more than a widget is off as soon as neither the layout nor
 # plugins[] names it, and a clone of the menu leaves the machine without any menu then.
 def needs_plugin_entry(widget_id):
-    return any(kind != "bar-widget" for kind in hidden_kinds.get(widget_id, []))
+    return any(isinstance(kind, str) and kind not in ("", "bar-widget") for kind in installed.get(widget_id, {}).get("kinds", []))
 
 
-if repair_hidden:
+# Invariant: a hidden plugin that the user switched off in Omarchy stays off. Omarchy only takes its entry out of plugins[], and puts the
+# original back when the plugin is a clone. So a clone's original tells, and for any other plugin "keptOn", which says that the entry was there.
+def switched_off(widget_id, row):
+    omarchys = installed.get(widget_id, {}).get("omarchy")
+    original = omarchys.get("clonedFrom") if isinstance(omarchys, dict) else None
+    if original:
+        disabled = data.get("disabledPlugins")
+        return not isinstance(disabled, list) or original not in disabled
+    return row.get("keptOn") is True
+
+
+def has_plugin_entry(widget_id):
     plugins = data.get("plugins", [])
     if not isinstance(plugins, list):
         sys.exit("bar-arrange-apply: 'plugins' is not a list")
-    enabled = {item.get("id") for item in plugins if isinstance(item, dict)}
+    return any(isinstance(item, dict) and item.get("id") == widget_id for item in plugins)
+
+
+if repair_hidden:
     visible = {entry.get("id") for ln in LANES for entry in sections[ln]}
-    seen = set()
-    want = []
-    for ln in LANES:
-        for row in parked_in[ln]:
-            wid = (row.get("entry") or {}).get("id")
-            if wid in seen or wid in enabled or wid in visible:
+    added = marked = False
+    for row in (row for ln in LANES for row in parked_in[ln]):
+        wid = row["entry"].get("id")
+        if wid in visible or not needs_plugin_entry(wid):
+            continue
+        if not has_plugin_entry(wid):
+            if switched_off(wid, row):
                 continue
-            seen.add(wid)
-            if needs_plugin_entry(wid):
-                want.append((ln, wid, True))
-    if not want:
+            data.setdefault("plugins", []).append({"id": wid})
+            added = True
+        if row.get("keptOn") is not True:
+            row["keptOn"] = marked = True
+    if not added and not marked:
         sys.exit(0)
     if repair_check:
         sys.exit(10)
+    save_layout(hidden_layout if marked else None, data if added else None)
+    sys.exit(0)
 
 # Invariant: an unmoved strip keeps its position among entries the panel does not display.
 ws_entry = None
@@ -274,6 +292,7 @@ if ws_id and not ws_stays:
     if ws_entry is None:
         ws_entry = {"id": ws_id}
 
+hidden_before = {id(row["entry"]): row for ln in LANES for row in parked_in[ln]}
 pools = {}
 for ln in LANES:
     for entry in sections[ln]:
@@ -295,13 +314,13 @@ for lane, wid, hid in want:
     else:
         sys.exit(f"bar-arrange-apply: '{wid}' is not in the bar or hidden list (or named twice)")
     if hid:
+        row = {"index": pos[lane], "entry": entry}
         if needs_plugin_entry(wid):
-            plugins = data.setdefault("plugins", [])
-            if not isinstance(plugins, list):
-                sys.exit("bar-arrange-apply: 'plugins' is not a list")
-            if not any(isinstance(item, dict) and item.get("id") == wid for item in plugins):
-                plugins.append({"id": wid})
-        parked[lane].append({"index": pos[lane], "entry": entry})
+            before = hidden_before.get(id(entry))
+            if not has_plugin_entry(wid) and not (before and switched_off(wid, before)):
+                data.setdefault("plugins", []).append({"id": wid})
+            row["keptOn"] = True
+        parked[lane].append(row)
     else:
         ordered[lane].append(entry)
     pos[lane] += 1
@@ -332,7 +351,7 @@ for ln in LANES:
     layout[KEYS[ln]] = lane_rows
     for row in parked_in[ln]:
         if id(row["entry"]) in remaining:
-            parked[ln].append({"index": row.get("index", 0), "entry": row["entry"]})
+            parked[ln].append({**row, "index": row.get("index", 0)})
 
-save_layout(None if repair_hidden else {KEYS[ln]: parked[ln] for ln in LANES}, data)
+save_layout({KEYS[ln]: parked[ln] for ln in LANES}, data)
 PY
