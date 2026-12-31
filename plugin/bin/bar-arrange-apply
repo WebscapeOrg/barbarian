@@ -221,9 +221,10 @@ if os.path.exists(side):
 hidden_kinds = plugin_kinds_by_id() if repair_hidden or any(hid for _, _, hid in want) else {}
 
 
+# Invariant: the rule of Omarchy's own PluginRegistry. A plugin that is more than a widget is off as soon as neither the layout nor
+# plugins[] names it, and a clone of the menu leaves the machine without any menu then.
 def needs_plugin_entry(widget_id):
-    kinds = hidden_kinds.get(widget_id, [])
-    return any(kind in kinds for kind in ("service", "panel", "overlay"))
+    return any(kind != "bar-widget" for kind in hidden_kinds.get(widget_id, []))
 
 
 if repair_hidden:

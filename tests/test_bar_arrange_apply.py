@@ -246,8 +246,8 @@ os.replace = interrupt
         self.assertEqual(self.ids("right")[:2], ["omarchy.clock", "omarchy.power"])
         self.assertEqual(self.parked()["right"], [])
 
-    def test_hiding_a_service_panel_or_overlay_keeps_the_plugin_enabled(self):
-        for kind in ("service", "panel", "overlay"):
+    def test_hiding_the_icon_of_a_plugin_that_does_more_keeps_it_enabled(self):
+        for kind in ("service", "panel", "overlay", "menu", "a-kind-of-a-later-omarchy"):
             with self.subTest(kind=kind):
                 wid = f"test.{kind}"
                 entry = {"id": wid, "refreshIntervalSec": 120, "nested": {"keep": True}}
@@ -326,24 +326,26 @@ os.replace = interrupt
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.config()["plugins"], [{"id": entry["id"]}])
 
-    def test_repair_hidden_adds_only_missing_service_ids_and_is_quiet_when_done(self):
+    def test_repair_hidden_adds_only_the_missing_plugins_that_do_more_and_is_quiet_when_done(self):
         existing = {"id": "test.existing", "setting": "top-level"}
         layout = copy.deepcopy(STOCK)
         layout["plugins"] = [existing]
         hidden = {"left": [], "center": [], "right": [
             {"index": 0, "entry": {"id": "test.widget"}},
             {"index": 4, "entry": {"id": "test.service", "setting": "kept"}},
+            {"index": 5, "entry": {"id": "test.menu"}},
             {"index": 7, "entry": {"id": "test.existing", "setting": "sidecar"}},
         ]}
         self.write(layout, hidden=hidden)
         for wid, kinds in (("test.service", ["bar-widget", "service"]),
+                           ("test.menu", ["menu", "bar-widget"]),
                            ("test.widget", ["bar-widget"]),
                            ("test.existing", ["bar-widget", "panel"])):
             self.install_manifest(wid, kinds)
         hidden_before = self.hidden.read_text()
         result = self.run_apply("--repair-hidden")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.config()["plugins"], [existing, {"id": "test.service"}])
+        self.assertEqual(self.config()["plugins"], [existing, {"id": "test.service"}, {"id": "test.menu"}])
         self.assertEqual(self.hidden.read_text(), hidden_before)
         shell_before = self.shell.read_text()
         result = self.run_apply("--repair-hidden")
