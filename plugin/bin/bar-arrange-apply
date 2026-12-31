@@ -227,14 +227,21 @@ def needs_plugin_entry(widget_id):
     return any(isinstance(kind, str) and kind not in ("", "bar-widget") for kind in installed.get(widget_id, {}).get("kinds", []))
 
 
-# Invariant: a hidden plugin that the user switched off in Omarchy stays off. Omarchy only takes its entry out of plugins[], and puts the
-# original back when the plugin is a clone. So a clone's original tells, and for any other plugin "keptOn", which says that the entry was there.
+def names_in(key):
+    names = data.get(key)
+    return names if isinstance(names, list) else []
+
+
+# Invariant: a hidden plugin that the user switched off in Omarchy stays off. Omarchy takes its entry out of plugins[] then, and "keptOn"
+# says that the entry was there. For a clone Omarchy also keeps books: cloneSourceRestores names it from the moment its original was
+# switched off for it until the clone is switched off, and then the original is on again.
 def switched_off(widget_id, row):
     omarchys = installed.get(widget_id, {}).get("omarchy")
     original = omarchys.get("clonedFrom") if isinstance(omarchys, dict) else None
-    if original:
-        disabled = data.get("disabledPlugins")
-        return not isinstance(disabled, list) or original not in disabled
+    if original and original not in names_in("disabledPlugins"):
+        return True
+    if original and widget_id in names_in("cloneSourceRestores"):
+        return False
     return row.get("keptOn") is True
 
 

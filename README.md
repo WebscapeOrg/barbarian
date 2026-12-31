@@ -280,7 +280,7 @@ The shortcut stays available if the desktop cannot confirm that move.
   without a duplicate, and uninstalling removes the id again. The installer also repairs
   already-hidden entries when the screen and panel are free, so an update restores apps that
   were switched off before this fix. A hidden plugin that you switch off in Omarchy stays off: `"keptOn"` in its row of
-  `bar-hidden.json` says that its id was there, and a clone of a built-in plugin is off when its original is on again.
+  `bar-hidden.json` says that its id was there, and for a clone of a built-in plugin Omarchy's own `cloneSourceRestores` tells.
   The installer keeps a short list of
   plugins that changed their id (Skylark, now `magpie-calendar`; Magpie, now `magpie-mail`) and renames their
   hidden entries to match, so showing one again brings back the renamed plugin. If the write

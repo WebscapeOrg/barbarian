@@ -274,6 +274,7 @@ os.replace = interrupt
         config["plugins"] = [item for item in config["plugins"] if item["id"] != wid]
         if original:
             config["disabledPlugins"].remove(original)
+            config["cloneSourceRestores"].remove(wid)
         self.shell.write_text(json.dumps(config, indent=2) + "\n")
 
     def assert_stays_off(self, wid):
@@ -308,7 +309,7 @@ os.replace = interrupt
     def test_a_hidden_clone_is_on_exactly_while_its_original_is_off(self):
         self.show_entry({"id": "test.menu"})
         self.install_manifest("test.menu", ["menu", "bar-widget"], omarchy={"clonedFrom": "omarchy.menu"})
-        config = {**self.config(), "disabledPlugins": ["omarchy.menu"]}
+        config = {**self.config(), "disabledPlugins": ["omarchy.menu"], "cloneSourceRestores": ["test.menu"]}
         self.shell.write_text(json.dumps(config) + "\n")
         self.assertEqual(self.run_apply("R:test.menu:hidden").returncode, 0)
         self.assertEqual(self.config()["plugins"], [{"id": "test.menu"}])
@@ -318,6 +319,14 @@ os.replace = interrupt
         self.assertEqual(self.config()["plugins"], [{"id": "test.menu"}])
         self.switch_off_in_omarchy("test.menu", original="omarchy.menu")
         self.assert_stays_off("test.menu")
+
+    def test_a_hidden_clone_stays_off_when_its_original_is_off_for_another_reason(self):
+        for restores in ([], ["test.other"]):
+            with self.subTest(restores=restores):
+                self.write({**copy.deepcopy(STOCK), "plugins": [], "disabledPlugins": ["omarchy.menu"], "cloneSourceRestores": restores},
+                           {"right": [{"index": 0, "entry": {"id": f"test.menu{len(restores)}"}, "keptOn": True}]})
+                self.install_manifest(f"test.menu{len(restores)}", ["menu", "bar-widget"], omarchy={"clonedFrom": "omarchy.menu"})
+                self.assert_stays_off(f"test.menu{len(restores)}")
 
     def test_a_non_string_kind_member_does_not_hide_a_service_kind(self):
         entry = {"id": "test.service"}
