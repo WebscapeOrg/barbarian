@@ -306,6 +306,8 @@ class StandInHyprland:
     """Desks 1 to 6 with a window on each, the config's rules for them, and Omarchy 4.5's rule that a
     screen takes a desk with windows and a number above ten back in at every reload."""
 
+    without_number = ("special:quick-chat", "special:quick-notes", "plain")
+
     def __init__(self, own_ten, empty=(), missing=(), shown_beside=None, on_b=()):
         self.own_ten = own_ten
         self.shown_beside = shown_beside
@@ -380,14 +382,16 @@ class StandInHyprland:
     def answer(self, what, code="", *_):
         if what == "workspaces":
             return json.dumps([{"id": n, "name": name, "monitor": self.screen(n),
-                                "ispersistent": n in self.persistent} for n, name in self.names.items()])
+                                "ispersistent": n in self.persistent} for n, name in self.names.items()] +
+                              [{"name": name, "monitor": "A", "ispersistent": False} for name in self.without_number])
         if what == "workspacerules":
             return json.dumps([{"workspaceString": str(workspace)} for workspace in self.rules])
         if what == "monitors":
             shown = {"A": self.focused, "B": self.shown_beside}
             return json.dumps([{"name": screen, "activeWorkspace": {"id": n}} for screen, n in shown.items() if n])
         if what == "clients":
-            return json.dumps([{"address": a, "workspace": {"id": n}} for n, held in self.windows.items() for a in held])
+            return json.dumps([{"address": a, "workspace": {"id": n}} for n, held in self.windows.items() for a in held] +
+                              [{"address": f"0x{name}", "workspace": {"name": name}} for name in self.without_number])
         if what == "activeworkspace":
             return json.dumps({"id": self.focused})
         if what == "getoption":
@@ -453,6 +457,12 @@ class Pass(unittest.TestCase):
             return answer(*args)
 
         return mock.patch.object(desks, "hyprctl", hyprctl)
+
+    def test_what_kept_the_panel_from_the_desks_is_in_the_log(self):
+        desks = StandInHyprland(False)
+        with mock.patch.object(desks, "answer", return_value="no answer"), self.assertRaises(self.m.Failure):
+            self.panel(desks)
+        self.assertIn("FAILED to read the desks for the panel: Failure('hyprctl could not list the desks", self.m.LOG.read_text())
 
     def test_session_desks_expire_at_reload_even_if_the_number_becomes_configured(self):
         desks = self.unconfigured_desks()

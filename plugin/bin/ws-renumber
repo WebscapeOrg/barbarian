@@ -90,6 +90,8 @@ INSTANCE = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR")
 HOOKS = Path(os.environ.get("WS_RENUMBER_HOOKS") or HOME / ".config/omarchy/hooks")
 HOOK_NAME = "workspaces-renumbered"
+# Invariant: since 0.57 Hyprland gives a hidden or named desk no "id"; until then it was a negative one.
+NO_NUMBER = -1
 TEMPORARY_DESK = "name:barbarian-temporary-"
 LOG = HOME / ".local/state/omarchy/barbarian-renumber.log"
 NUMBER_CHANGE_EVENT = b"changeworkspaceid"
@@ -101,8 +103,11 @@ class Failure(Exception):
 
 
 def log(message):
+    print(keep_in_log(message))
+
+
+def keep_in_log(message):
     line = time.strftime("%Y-%m-%d %H:%M:%S ") + message
-    print(line)
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
         # Kept short: it is for reading after a failure, not a history.
@@ -112,6 +117,7 @@ def log(message):
             out.write(line + "\n")
     except OSError:
         pass
+    return line
 
 
 # ── Hyprland ─────────────────────────────────────────────────────────────────
@@ -121,11 +127,18 @@ def hyprctl(*args):
     return result.returncode, (result.stdout or "") + (result.stderr or "")
 
 
+def give_numbers(what, answer):
+    holders = {"clients": "workspace", "monitors": "activeWorkspace"}
+    for each in answer if isinstance(answer, list) else [answer]:
+        (each[holders[what]] if what in holders else each).setdefault("id", NO_NUMBER)
+    return answer
+
+
 def query(what):
     code, out = hyprctl(what, "-j")
     if code != 0:
         raise Failure(f"hyprctl {what} failed: {out.strip()}")
-    return json.loads(out)
+    return give_numbers(what, json.loads(out))
 
 
 def lua(kind, code):
@@ -347,7 +360,7 @@ def desks_now():
     except ValueError:
         raise Failure(f"hyprctl could not list the desks: {out}")
     marks = [rule["workspaceString"] for rule in rules if rule["workspaceString"].startswith(TEMPORARY_DESK)]
-    return {w["id"]: w for w in workspaces}, [int(mark.removeprefix(TEMPORARY_DESK)) for mark in marks]
+    return {w["id"]: w for w in give_numbers("workspaces", workspaces)}, [int(mark.removeprefix(TEMPORARY_DESK)) for mark in marks]
 
 
 def make_temporary_desk(number, monitor):
@@ -667,7 +680,11 @@ def main():
     if INSTANCE and not RUNTIME_DIR:
         raise Failure("Cannot read the desktop session without XDG_RUNTIME_DIR.")
     if sys.argv[1:] == ["--panel"]:
-        print(json.dumps(panel_info(*desks_now())))
+        try:
+            print(json.dumps(panel_info(*desks_now())))
+        except Exception as problem:
+            keep_in_log(f"FAILED to read the desks for the panel: {problem!r}")
+            raise
         return
     if "--dry-run" in sys.argv:
         return rearrange({})

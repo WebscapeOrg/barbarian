@@ -1963,6 +1963,16 @@ class RecordingSafety(unittest.TestCase):
                     self.assertEqual(engine.main(), 1)
                     dispatch.assert_not_called()
 
+    def test_windows_on_desks_without_a_number_do_not_keep_a_desk_from_its_windows(self):
+        here, hidden = (dict(WindowIdentity.win(name, address, name.lower()), workspace=desk, floating=False, at=[0, 0], size=[9, 9])
+                        for name, address, desk in [("Mail", "0x1", {"id": 1, "name": "Desk"}),
+                                                    ("Chat", "0x2", {"type": "special", "name": "special:quick-chat"})])
+        answers = {"clients": [here, hidden], "workspaces": [{"id": 1, "name": "Desk"}, {"type": "special", "name": "special:quick-chat"}]}
+        with mock.patch.object(engine.subprocess, "run",
+                               lambda command, **_: mock.Mock(returncode=0, stdout=json.dumps(answers[command[1]]))):
+            self.assertEqual([c["address"] for c in engine.on_ws(1)], ["0x1"])
+            self.assertEqual(engine.ws_name(1), "Desk")
+
     def test_a_desk_that_one_window_covers_keeps_its_recording(self):
         mail, web = WindowIdentity.win("Mail", "0x1", "mail"), WindowIdentity.win("Web", "0x2", "web")
         covering, guest = dict(web, fullscreen=1), dict(WindowIdentity.win("Pad", "0x3", "guest"), fullscreen=1)
