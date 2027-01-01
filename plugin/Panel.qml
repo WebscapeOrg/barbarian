@@ -819,6 +819,7 @@ Panel {
     }
   }
 
+  readonly property string desksUnread: "Could not read the desks. Reopen the panel to try again."
   function fillWorkspaces(wsJson, activeJson, snapText, pins) {
     pins = pins || {}
     lmW.clear()
@@ -831,8 +832,8 @@ Panel {
       if (m) snaps[parseInt(m[1], 10)] = true
     }
     var info = desksOnTheMove ? {} : JSON.parse(String(wsJson || "").trim() || "{}")
-    if (!desksOnTheMove && !Array.isArray(info.desks))
-      deskError = "Could not read the desks. Reopen the panel to try again."
+    if (!desksOnTheMove && !Array.isArray(info.desks)) deskError = desksUnread
+    else if (deskError === desksUnread) deskError = ""
     var desks = info.desks || []
     var slots = []
     for (var i = 0; i < desks.length; i++) {
@@ -1204,7 +1205,7 @@ Panel {
   property string rowsText: ""
   function loadRows(text, error) {
     loadError = ""
-    if (text !== "" && text === rowsText) showWhatIsLit()
+    if (text !== "" && text === rowsText && !desksOnTheMove) showWhatIsLit()
     else buildRows(text, error)
     wsEditing = -1
     bgPicking = -1
@@ -3018,6 +3019,7 @@ Panel {
           onClicked: root.openConfirm("Move " + root.retryUninstalls.join(", ") + " to the trash?", function() {
             Quickshell.execDetached([root.uninstallScript].concat(root.retryUninstalls))
             root.retryUninstalls = []
+            root.rowsText = ""
           }, "Uninstall")
         }
 

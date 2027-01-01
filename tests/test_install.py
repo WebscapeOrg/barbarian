@@ -721,7 +721,7 @@ class Install(unittest.TestCase):
         """Everything installed, then the engines alone made older: an engine-only commit."""
         self.run_install()
         layout = self.home / ".config/omarchy/workspace-layout"
-        engines = [layout / "ws-layout", layout / "quick-app", layout / "reptile_features.py"]
+        engines = [layout / name for name in ("ws-layout", "quick-app", "reptile_features.py", "ws_layout.py", "installed_launchers.py")]
         for engine in engines:
             engine.write_text("# an older engine\n")
         self.calls.write_text("")
@@ -788,6 +788,19 @@ class Install(unittest.TestCase):
         self.assertEqual(engines[0].read_text(), "# an older engine\n")
         self.assertEqual([p.name for p in engines[0].parent.glob(".barbarian-install.*")], [])
         self.assertEqual(engines[1].read_text(), (ROOT / "engine/quick-app").read_text())
+
+    def test_the_commands_keep_their_old_copies_while_a_module_cannot_be_written(self):
+        for module in ("ws_layout.py", "installed_launchers.py", "reptile_features.py"):
+            with self.subTest(module):
+                engines = self.engines_out_of_date()
+                self.stub("install", f'case "$2" in */engine/{module}) exit 1 ;; esac\nexec /usr/bin/install "$@"')
+                result = self.run_install()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual([engine.read_text() for engine in engines[:2]], ["# an older engine\n"] * 2)
+                self.assertIn(str(engines[0]), result.stderr)
+                self.stub("install", 'exec /usr/bin/install "$@"')
+                self.assertEqual(self.run_install().returncode, 0)
+                self.assertEqual(engines[0].read_text(), (ROOT / "engine/ws-layout").read_text())
 
     def test_a_folder_where_a_file_belongs_is_reported(self):
         engines = self.engines_out_of_date()

@@ -276,7 +276,7 @@ Panel {
 
   property string modelText: ""
   function takeModel(text) {
-    if (text !== modelText) try {
+    if (text === "" || text !== modelText) try {
       var next = JSON.parse(text)
       if (!Array.isArray(next.desks) || !Array.isArray(next.screen)) throw new Error("invalid desk data")
       model = next

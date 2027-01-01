@@ -404,7 +404,8 @@ finally:
     os.unlink(cache.name)
 PY
 }
-for engine in ws-layout ws_layout.py quick-app installed_launchers.py reptile_features.py; do
+ENGINE_MODULES=(reptile_features.py installed_launchers.py ws_layout.py)
+for engine in ws-layout quick-app "${ENGINE_MODULES[@]}"; do
   if ! compiles "$HERE/engine/$engine"; then
     echo "barbarian: engine/$engine does not compile — nothing installed"
     exit 1
@@ -417,6 +418,11 @@ for manifest in "$HOME"/.config/caboodle/switches/reptile-*.json; do
   rm -f -- "$manifest" || retired_switches_left="$retired_switches_left  $manifest"$'\n'
 done
 rm -f -- "$HOME/.local/bin/reptile-feature" || retired_switches_left="$retired_switches_left  $HOME/.local/bin/reptile-feature"$'\n'
+
+modules_are_in() {
+  local module
+  for module in "${ENGINE_MODULES[@]}"; do cmp -s "$HERE/engine/$module" "$LAYOUT_DST/$module" || return 1; done
+}
 
 plugin_files_wait() { [ "$SHELL_STOPPED" = 0 ] || busy; }
 
@@ -444,6 +450,14 @@ install_plugin_file() { # <mode> <repo file> <live file>
          DEFERRED=$((DEFERRED + 1))
          return 0
        fi ;;
+  esac
+  # Invariant: the two commands cannot start without their modules, so they keep their old copies until those are in.
+  case "$dest" in
+    "$LAYOUT_DST/ws-layout"|"$LAYOUT_DST/quick-app")
+      if ! modules_are_in; then
+        if [ "$DEFERRED" = 0 ]; then WRITE_FAILED="$WRITE_FAILED  $dest"$'\n'; else DEFERRED=$((DEFERRED + 1)); fi
+        return 0
+      fi ;;
   esac
   # The new copy is written beside the old one and renamed over it, so a write that fails part
   # way (a full disk) leaves the old file whole instead of a truncated one. A failed write is not

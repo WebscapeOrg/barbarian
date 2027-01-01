@@ -296,6 +296,9 @@ class PanelActions(unittest.TestCase):
           open(1, "without the desks")
           open(1, "while the desks cannot be read")
           deskError = ""
+          open(1, "the desks are back")
+          open(0, "and stay")
+          deskError = ""
           desksOnTheMove = true
           open(1, "while the desks get new numbers")
           open(1, "still")
@@ -305,6 +308,8 @@ class PanelActions(unittest.TestCase):
         self.exercise("Reptile.qml", "takeModel invalidateDesks cancelAdding deskFor", """
           let model = {desks: []}, modelText = "", desk = 0, loadError = ""
           const text = '{"active":1,"desks":[{"ws":1},{"ws":2}],"screen":[1600,1000]}'
+          takeModel("")
+          assert.ok(loadError)
           takeModel(text)
           const first = model
           desk = 2
@@ -882,7 +887,7 @@ class PanelActions(unittest.TestCase):
             move: (from,to) => rows.splice(to,0,rows.splice(from,1)[0]), get count() {return rows.length}}
           let tileMenu = {close() {}}, Qt = {callLater() {}}, focusIconCursor = () => {}
           let iconDrag = {}, deskDrag = {}, keyCatcher = {Accessible:{announce(){}}}, Accessible = {}
-          let deskLimit = 10, change = (_, mutate) => mutate(), nextJob = () => {}
+          let deskLimit = 10, change = (_, mutate) => mutate(), nextJob = () => {}, desksUnread = "Could not read the desks."
           function fillLane() {}
           function laneOrder() { return [] }
           function openPanel() {
@@ -916,7 +921,14 @@ class PanelActions(unittest.TestCase):
           assert.match(deskError, /read.*desks/i)
           assert.equal(canEditDesks, false)
           assert.deepEqual(rows, [])
+          renumberScript = bin+"ws-renumber"
+          openPanel()
+          assert.equal(deskError, "", "the desks can be read again")
         """)
+
+    def test_a_removal_that_is_tried_again_builds_the_rows_again(self):
+        source = (ROOT / "plugin/Panel.qml").read_text()
+        self.assertRegex(source, r"root\.retryUninstalls = \[\]\n\s*root\.rowsText = \"\"")
 
     def test_declined_desk_move_announces_only_the_reason(self):
         self.exercise("Panel.qml", "moveDesk", """
@@ -1119,7 +1131,7 @@ class PanelActions(unittest.TestCase):
         self.exercise("Panel.qml", "readRows readAgainAfterOrder fillWorkspaces displayName", """
           let opened = true, dirty = false, gestureState = null, iconDrag = {busy: false}, desksOnTheMove = false
           let reptilePanel = {renumbering: true}, readProc = {}, applyProc = {}, pickScript = 'pick', applyScript = 'bar', renumberScript = 'move'
-          let currentJob = null, jobs = []
+          let currentJob = null, jobs = [], deskError = "", desksUnread = ""
           let rows = ['old'], lmW = {clear: () => rows = [], append: row => rows.push(row.name)}
           let baseSlots, liveIds, canEditDesks, deskMerges = {2: 1}, syncDeskSlots = () => {}
           let list = names => fillWorkspaces(JSON.stringify({editable:true, desks:names.map((name, i) => ({id: i + 1, name}))}), '{}', '', {})
