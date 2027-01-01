@@ -64,10 +64,12 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
 from collections import Counter
+import installed_launchers as launchers
 import reptile_features as features
 
 HOME = os.path.expanduser("~")
@@ -288,14 +290,8 @@ def launcher_or_recorded(win, ws):
 
 @functools.lru_cache(maxsize=None)
 def installed_apps():
-    """Every installed launcher, as quick-app lists them: label, launch command, window class."""
-    try:
-        out = subprocess.run([os.path.join(ATTACH_DIR, "quick-app"), "apps"],
-                             capture_output=True, text=True, timeout=10).stdout
-        apps = json.loads(out or "[]")
-        return tuple(apps) if isinstance(apps, list) else ()
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return ()
+    """Every installed launcher: label, launch command, window class."""
+    return tuple(launchers.apps())
 
 
 def class_fits(klass, match):
@@ -322,18 +318,31 @@ def installed_app_for(klass):
     return None
 
 
-def sh(cmd):
-    return subprocess.run(shlex.split(cmd), capture_output=True, text=True).stdout
+def ask_hyprland(request):
+    """What `hyprctl` prints for this request, or nothing when Hyprland does not answer. Performance: asked on Hyprland's own
+    socket, because one start of hyprctl takes about 8 ms and the panel waits for ten answers."""
+    address = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "hypr", os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""), ".socket.sock")
+    answer = b""
+    try:
+        with socket.socket(socket.AF_UNIX) as hyprland:
+            hyprland.settimeout(5)
+            hyprland.connect(address)
+            hyprland.sendall(request.encode())
+            while part := hyprland.recv(65536):
+                answer += part
+    except OSError:
+        return ""
+    return answer.decode(errors="replace")
 
 
 def focused_window_address():
-    return json.loads(sh("hyprctl activewindow -j") or "{}").get("address")
+    return json.loads(ask_hyprland("j/activewindow") or "{}").get("address")
 
 
 def dispatch(lua):
     """One Hyprland dispatch. ⚠️ Quattro parses the argument as LUA — the old
     `hyprctl dispatch movewindow 5` string form is a syntax error, not a no-op."""
-    return subprocess.run(["hyprctl", "dispatch", lua], capture_output=True, text=True).stdout.strip()
+    return ask_hyprland(f"/dispatch {lua}").strip()
 
 
 # Invariant: since 0.57 Hyprland gives a hidden or named desk no "id"; until then it was a negative one.
@@ -352,7 +361,7 @@ def give_numbers(answer):
 def request_together(commands):
     """Several commands in one request: Hyprland draws nothing between the first and the last. Returns the
     answers to the j/ commands, or nothing when one cannot be read. Three line breaks stand between two answers."""
-    answers = subprocess.run(["hyprctl", "--batch", " ; ".join(commands)], capture_output=True, text=True).stdout.split("\n\n\n")
+    answers = ask_hyprland("[[BATCH]]" + " ; ".join(commands)).split("\n\n\n")
     try:
         return [give_numbers(json.loads(answer)) for answer in answers if answer.lstrip().startswith(("{", "["))]
     except ValueError:
@@ -466,11 +475,11 @@ PLACEHOLDER_TIMEOUT = 5.0
 
 
 def query(name):
-    result = subprocess.run(["hyprctl", name, "-j"], capture_output=True, text=True)
-    if result.returncode:
+    answer = ask_hyprland(f"j/{name}")
+    if not answer:
         raise ValueError(f"Could not read {name} from Hyprland.")
     try:
-        data = json.loads(result.stdout)
+        data = json.loads(answer)
     except ValueError:
         raise ValueError(f"Invalid {name} response from Hyprland.") from None
     if name == "activeworkspace":
@@ -526,7 +535,7 @@ def wait_until(cond, timeout, step=0.1):
 
 
 def default_split_ratio():
-    out = sh("hyprctl getoption dwindle:default_split_ratio")
+    out = ask_hyprland("/getoption dwindle:default_split_ratio")
     m = re.search(r"float:\s*([0-9.]+)", out)
     return float(m.group(1)) if m else 1.0
 
@@ -536,7 +545,7 @@ def set_default_split_ratio(ratio):
     share of 0.35 is a ratio of 0.7. ⚠️ `hyprctl keyword` refuses under Quattro's Lua config
     ("keyword can't work with non-legacy parsers. Use eval."); this is the form that works, and
     it changes nothing else in the dwindle table (checked 2026-09-03)."""
-    sh(f"hyprctl eval '{split_ratio_lua(ratio)}'")
+    ask_hyprland(f"/eval {split_ratio_lua(ratio)}")
 
 
 def split_ratio_lua(ratio):
@@ -1891,7 +1900,7 @@ def show(ws):
 def option_numbers(option):
     """The numbers on the first line `hyprctl getoption` prints, in the order printed — an int,
     a float, a vec2's pair, or a gap's four sides."""
-    out = sh(f"hyprctl getoption {option}") or ""
+    out = ask_hyprland(f"/getoption {option}")
     first = out.splitlines()[0] if out.strip() else ""
     value = first.partition(":")[2]      # past the type — "vec2: [1, 1]" has a digit in its name
     return [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", value)]
@@ -1922,7 +1931,7 @@ def desk_geometry(ws=None):
     the top. `rounding` is the corner radius windows are drawn with, so the panel can round its
     blocks by the same share of their size.
     """
-    screens = json.loads(sh("hyprctl monitors -j") or "[]") or [{}]
+    screens = json.loads(ask_hyprland("j/monitors") or "[]") or [{}]
     mon = next((screen for screen in screens if ws and screen.get("activeWorkspace", {}).get("id") == ws), screens[0])
     scale = mon.get("scale") or 1
     res = mon.get("reserved") or [0, 0, 0, 0]
