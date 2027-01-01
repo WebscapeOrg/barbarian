@@ -306,7 +306,9 @@ The shortcut stays available if the desktop cannot confirm that move.
   switcher (or with `omarchy theme bg set`) is pinned to the desk on screen. `ws-layout` and `quick-app` came with
   Reptile: recordings and restores for desk layouts, and the quick-apps engine. They
   install to `~/.config/omarchy/workspace-layout/`, where they have always lived, and the
-  installer compiles them before writing (a broken engine never installs).
+  installer compiles them before writing (a broken engine never installs). `ws-layout` only starts
+  `ws_layout.py`, which Python keeps compiled, and both engines read the installed apps through
+  `installed_launchers.py`.
 
 ## Requirements
 

@@ -615,7 +615,7 @@ class TheFileManager(unittest.TestCase):
     def engine_with(self, installed):
         spec = importlib.util.spec_from_file_location("ws_layout_afresh", ENGINE)
         fresh = importlib.util.module_from_spec(spec)
-        with mock.patch("shutil.which", lambda name, *_, **__: f"/usr/bin/{name}" if name == installed else None):
+        with mock.patch("os.path.exists", lambda path: path == f"/usr/bin/{installed}"):
             spec.loader.exec_module(fresh)
         return fresh
 
@@ -1639,6 +1639,15 @@ class PlacesForTheNextWindows(OnPaper, unittest.TestCase):
         with engine.arranging():
             pass
         return [Place(*line.split("\t")) for line in self.table.read_text().splitlines()] if self.table.exists() else []
+
+    def test_a_mere_reading_leaves_the_places_alone(self):
+        self.table.write_text("a line\n")
+        with engine.arranging(changes=False):
+            self.assertEqual(self.table.read_text(), "a line\n")
+            self.assertTrue(engine.arranging_now())
+        self.assertEqual(self.table.read_text(), "a line\n")
+        with engine.arranging():
+            self.assertFalse(self.table.exists())
 
     def place_that_holds(self, lines, window_class):
         tiles = {c["address"]: c for c in self.desk.places()}

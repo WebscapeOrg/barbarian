@@ -1,4 +1,5 @@
 """The installed apps, as their launchers describe them: shared by quick-app and ws-layout."""
+import functools
 import os
 import re
 
@@ -28,22 +29,28 @@ ICON_DIRS = [os.path.join(HOME, ".local/share/icons/hicolor/{}/apps"),
 ICON_SIZES = ["256x256", "192x192", "128x128", "96x96", "64x64", "48x48", "scalable"]
 
 
+@functools.lru_cache(maxsize=None)
+def icon_files():
+    """The files for each icon name, the best first. Performance: each folder is listed once, because asking for every name
+    in every folder took half the time of listing the apps."""
+    folders = [(pattern.format(size), (".png", ".svg")) for size in ICON_SIZES for pattern in ICON_DIRS]
+    found = {}
+    for folder, endings in folders + [("/usr/share/pixmaps", (".png", ".svg", ".xpm"))]:
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for ending in endings:
+            for name in names:
+                if name.endswith(ending):
+                    found.setdefault(name.removesuffix(ending), []).append(os.path.join(folder, name))
+    return found
+
+
 def icon_path(ref):
-    if not ref:
-        return ""
-    if ref.startswith("/"):
-        return ref if os.path.exists(ref) else ""
-    for size in ICON_SIZES:
-        for pattern in ICON_DIRS:
-            for ext in (".png", ".svg"):
-                candidate = os.path.join(pattern.format(size), ref + ext)
-                if os.path.exists(candidate):
-                    return candidate
-    for ext in (".png", ".svg", ".xpm"):
-        candidate = "/usr/share/pixmaps/" + ref + ext
-        if os.path.exists(candidate):
-            return candidate
-    return ""
+    candidates = [ref] if ref.startswith("/") else icon_files().get(ref, [])
+    return next((path for path in candidates if os.path.exists(path)), "")
+
 
 def desktop_entry(path):
     """Name, launch command and window-class prefix for one .desktop file, or None to skip it."""

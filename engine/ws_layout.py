@@ -55,14 +55,11 @@ that day — Q-024 in the private machine repo — and the rule went with them.)
 import contextlib
 import fcntl
 import functools
-import hashlib
 import itertools
 import json
 import os
 import re
-import secrets
 import shlex
-import shutil
 import socket
 import subprocess
 import sys
@@ -166,7 +163,7 @@ def read_local_launchers():
 LOCAL_LAUNCHERS = read_local_launchers()
 
 # Omarchy 4.6 takes Nautilus away and brings its own Files, whose windows have the class folio.
-HAS_NAUTILUS = shutil.which("nautilus") is not None
+HAS_NAUTILUS = os.path.exists("/usr/bin/nautilus")
 FILES = "org.gnome.Nautilus" if HAS_NAUTILUS else "folio"
 
 LAUNCHERS = {
@@ -774,6 +771,7 @@ def recordable_floats(windows):
 
 
 def title_id(window):
+    import hashlib
     return hashlib.sha256(window.get("title", "")[:60].encode()).hexdigest()
 
 
@@ -891,7 +889,8 @@ def restore_floats(ws, floats, say):
 
 
 @contextlib.contextmanager
-def arranging():
+def arranging(changes=True):
+    """One arrangement at a time. A mere reading waits for its turn too, and leaves the places for the next windows alone."""
     os.makedirs(SNAP_DIR, exist_ok=True)
     with open(os.path.join(SNAP_DIR, ".arranging"), "a") as lock:
         inherited = RENUMBER_LOCK == lock.name
@@ -900,6 +899,9 @@ def arranging():
         except BlockingIOError:
             if not inherited:
                 raise
+        if not changes:
+            yield
+            return
         take_places_away()
         yield
         put_places_back()
@@ -1219,6 +1221,7 @@ def open_placeholder(ws, win, floating=False):
     if not features.enabled("placeholders"):
         return None
     klass = win["class"]
+    import secrets
     token = secrets.token_hex(3)
     offer = win.get("offer") or win.get("fresh")
     actions = []
@@ -2202,7 +2205,7 @@ def desk_model(ws, name, all_clients, g):
             "splits": splits, "floating": floating, "extra": extra}
 
 
-@arranging()
+@arranging(changes=False)
 def desks_json():
     wss = sorted((w for w in query("workspaces") if w["id"] >= 1),
                  key=lambda w: w["id"])

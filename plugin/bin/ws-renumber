@@ -67,12 +67,10 @@ WS_RENUMBER_LAYOUTS, WS_RENUMBER_SCREENS and WS_RENUMBER_HOOKS point it at other
 HYPRLAND_INSTANCE_SIGNATURE at another Hyprland.
 """
 
-import argparse
 import fcntl
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -206,6 +204,7 @@ def unsettle_focus(n, name, reloads):
 
 def bar_follows_numbers():
     """True where Quickshell handles Hyprland's event for a changed number, and where there is none."""
+    import shutil
     program = shutil.which("quickshell") or shutil.which("qs")
     try:
         return program is None or NUMBER_CHANGE_EVENT in Path(program).read_bytes()
@@ -754,6 +753,7 @@ def prepare_files(new_of, moves, deletes, adds):
 
 
 def rearrange(result):
+    import argparse
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--order", required=True)
     parser.add_argument("--slots")

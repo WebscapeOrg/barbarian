@@ -439,6 +439,7 @@ Panel {
   // One user action on the staged arrangement: snapshot first, so undo can put it back. A change
   // made from inside another (toggleHidden moving the row it hid) is part of the outer one.
   function change(label, fn) {
+    rowsText = ""
     if (changeDepth > 0) { fn(); return }
     var before = captureStaged()
     changeDepth++
@@ -452,6 +453,7 @@ Panel {
   property var gestureState: null
   function beginGesture() {
     if (gestureState) return
+    rowsText = ""
     gestureState = captureStaged()
     changeDepth++
   }
@@ -526,6 +528,7 @@ Panel {
   property var jobs: []
   property var currentJob: null
   function runJob(argv, success) {
+    rowsText = ""
     jobs = jobs.concat([{ command: argv, success: success }])
     Qt.callLater(nextJob)
   }
@@ -1196,8 +1199,36 @@ Panel {
     for (var r = 0; r < rows.length; r++) model.append(rows[r])
   }
 
+  // What the rows were built from, or nothing once one of them has changed. Performance: building them again takes longer
+  // than reading, so a panel that opens on the same bar and desks keeps them.
+  property string rowsText: ""
   function loadRows(text, error) {
     loadError = ""
+    if (text !== "" && text === rowsText) showWhatIsLit()
+    else buildRows(text, error)
+    wsEditing = -1
+    bgPicking = -1
+    tileMenu.close()
+    spacerDeletes = 0
+    uninstalls = []
+    undoStack = []
+    redoStack = []
+    var lanes = laneOrder()
+    curLane = lanes[0]
+    for (var li = 0; li < lanes.length; li++)
+      if (modelFor(lanes[li]).count > 0) { curLane = lanes[li]; break }
+    cursor = 0
+    Qt.callLater(focusIconCursor)
+  }
+
+  function showWhatIsLit() {
+    laneOrder().filter(lane => lane !== "W").map(modelFor).forEach(function(rows) {
+      for (var i = 0; i < rows.count; i++) rows.setProperty(i, "lit", !rows.get(i).hid && visibleNow(rows.get(i).wid))
+    })
+  }
+
+  function buildRows(text, error) {
+    rowsText = ""
     try {
       // Two files ride one cat (see readProc): shell.json, a marker, bar-hidden.json.
       var parts = text.split("---BARHIDDEN---")
@@ -1281,22 +1312,10 @@ Panel {
       pluginIds = installed
       retryUninstalls = String(plugins[1] || "").split("\n").filter(id => installed[id] === true)
       fillWorkspaces(tail[0], tail2[0] || "{}", tail3[0] || "", pins)
+      if (!deskError && !desksOnTheMove) rowsText = text
     } catch (e) {
       loadError = error.trim().replace(/^bar-arrange-apply: /, "") || "Could not read the bar layout file."
     }
-    wsEditing = -1
-    bgPicking = -1
-    tileMenu.close()
-    spacerDeletes = 0
-    uninstalls = []
-    undoStack = []
-    redoStack = []
-    var lanes = laneOrder()
-    curLane = lanes[0]
-    for (var li = 0; li < lanes.length; li++)
-      if (modelFor(lanes[li]).count > 0) { curLane = lanes[li]; break }
-    cursor = 0
-    Qt.callLater(focusIconCursor)
   }
 
   // Hiding also PARKS the row at its lane's far end, so a lane's hidden widgets sit
@@ -1474,18 +1493,29 @@ Panel {
     }
     rowsPending = false
     desksOnTheMove = reptilePanel.renumbering
-    readProc.command = ["sh", "-c",
-      '"$1" --recover || exit 1; ' +
+    // The three slowest answers are prepared at the same time. A save that was cut short is finished only for an open panel.
+    readProc.command = ["bash", "-c",
+      'exec 3< <("$2" --panel) 4< <(hyprctl activeworkspace -j 2>/dev/null) 5< <("$0" --pins); ' +
+      '[ -z "$3" ] || "$1" --recover || exit 1; ' +
       "cat \"$HOME/.config/omarchy/shell.json\"; echo ---BARHIDDEN---; cat \"$HOME/.config/omarchy/bar-hidden.json\" 2>/dev/null || echo '{}'; " +
-      'echo ---WS---; "$2" --panel; echo ---ACTIVE---; hyprctl activeworkspace -j 2>/dev/null; ' +
+      'echo ---WS---; cat <&3; echo ---ACTIVE---; cat <&4; ' +
       "echo ---SNAPS---; ls \"$HOME/.config/omarchy/workspace-layout/snapshots\" 2>/dev/null; " +
       "echo ---CANRENAME---; command -v \"$HOME/.local/bin/workspace-edit\" 2>/dev/null || true; " +
       "echo ---BGS---; tn=\"$(cat \"$HOME/.local/state/omarchy/current/theme.name\" 2>/dev/null)\"; d=\"$(readlink -f \"$HOME/.local/state/omarchy/current/theme\")/backgrounds\"; h=\"$HOME/.config/omarchy/workspace-backgrounds/$tn/hidden-images\"; { find -L \"$HOME/.config/omarchy/backgrounds/$tn\" -maxdepth 1 -type f; find -L \"$d\" -maxdepth 1 -type f | awk -F/ -v h=\"$h\" 'BEGIN { while ((getline name < h) > 0) hidden[name] } !($NF in hidden)'; } 2>/dev/null | sort; " +
       "echo ---COLORS---; cat \"$HOME/.local/state/omarchy/current/theme/colors.toml\" 2>/dev/null; " +
-      'echo ---PINS---; "$0" --pins; ' +
+      'echo ---PINS---; cat <&5; ' +
       'echo ---PLUGINS---; for d in "$HOME/.config/omarchy/plugins"/*; do [ -f "$d/manifest.json" ] && printf "%s\\n" "${d##*/}"; done; ' +
-      'echo ---RETRY---; for d in "$HOME/.local/state/omarchy/barbarian-uninstall"/*; do [ -d "$d" ] && printf "%s\\n" "${d##*/}"; done; true', pickScript, applyScript, renumberScript]
+      'echo ---RETRY---; for d in "$HOME/.local/state/omarchy/barbarian-uninstall"/*; do [ -d "$d" ] && printf "%s\\n" "${d##*/}"; done; true', pickScript, applyScript, renumberScript, opened ? "opened" : ""]
     readProc.running = true
+  }
+  // Both panels read ahead once the desktop has settled, so the first time they open has its rows too.
+  Timer {
+    running: true
+    interval: 10000
+    onTriggered: {
+      if (!root.opened) root.readRows()
+      reptilePanel.readAhead()
+    }
   }
   function readAgainAfterOrder() {
     if (!desksOnTheMove || reptilePanel.renumbering || readProc.running) return

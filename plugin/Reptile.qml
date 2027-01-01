@@ -259,7 +259,14 @@ Panel {
     else invalidateDesks(error.trim())
   }
 
+  function readAhead() {
+    if (opened) return
+    load()
+    quickApps.load()
+  }
+
   function invalidateDesks(message) {
+    modelText = ""
     desk = 0
     picking = false
     cancelAdding()
@@ -267,11 +274,13 @@ Panel {
     loadError = message || "Could not read the desk recordings."
   }
 
+  property string modelText: ""
   function takeModel(text) {
-    try {
+    if (text !== modelText) try {
       var next = JSON.parse(text)
       if (!Array.isArray(next.desks) || !Array.isArray(next.screen)) throw new Error("invalid desk data")
       model = next
+      modelText = text
       loadError = ""
     } catch (e) {
       invalidateDesks()

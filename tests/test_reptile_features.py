@@ -33,6 +33,26 @@ layout = load("layout_features_test", "ws_layout.py")
 quick = load("quick_features_test", "quick-app")
 
 
+class InstalledLaunchers(unittest.TestCase):
+    def test_an_icon_is_the_largest_one_that_exists_and_the_persons_own_comes_first(self):
+        launchers = quick.launchers
+        with tempfile.TemporaryDirectory() as folder:
+            own, shipped = (str(Path(folder, name, "{}")) for name in ("own", "shipped"))
+            for name in ("own/48x48/mail.png", "own/64x64/notes.svg", "shipped/64x64/notes.png", "shipped/256x256/mail.svg",
+                         "shipped/256x256/org.example.Mail.png", "own/256x256/mail.txt"):
+                Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(folder, name).touch()
+            Path(folder, "own/256x256/notes.png").symlink_to("gone.png")
+            launchers.icon_files.cache_clear()
+            self.addCleanup(launchers.icon_files.cache_clear)
+            with mock.patch.object(launchers, "ICON_DIRS", [own, shipped]):
+                found = {ref: launchers.icon_path(ref) for ref in ("mail", "notes", "org.example.Mail", "barbarian-no-such-app", "",
+                                                                   f"{folder}/own/48x48/mail.png", f"{folder}/gone.png")}
+        self.assertEqual(found, {"mail": f"{folder}/shipped/256x256/mail.svg", "notes": f"{folder}/own/64x64/notes.svg",
+                                 "org.example.Mail": f"{folder}/shipped/256x256/org.example.Mail.png", "barbarian-no-such-app": "", "": "",
+                                 f"{folder}/own/48x48/mail.png": f"{folder}/own/48x48/mail.png", f"{folder}/gone.png": ""})
+
+
 class QtCompatibility(unittest.TestCase):
     def test_quick_app_delegate_exposes_its_close_control_as_a_property(self):
         """Qt 6.11.2 with Quickshell 0.3.1 rejected this alias; the property form loads there."""

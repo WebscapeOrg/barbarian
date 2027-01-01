@@ -8,7 +8,6 @@ from contextlib import contextmanager
 import json
 import os
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -92,7 +91,8 @@ def enabled(key):
 def atomic_write(path, body):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix="." + path.stem + "-", dir=path.parent)
+    temporary = path.parent / f".{path.stem}-{os.getpid()}-{time.monotonic_ns()}"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(descriptor, "w") as stream:
             stream.write(body)

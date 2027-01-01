@@ -247,8 +247,9 @@ class QmlBodies(unittest.TestCase):
 
 class PanelActions(unittest.TestCase):
     def test_three_section_panel_shows_parked_flanks_in_the_centre(self):
-        self.exercise("Panel.qml", "loadRows", """
+        self.exercise("Panel.qml", "loadRows buildRows", """
           let lmL = {}, lmR = {}, lmC = {}, lmCB = {clear() {}}, lmCE = lmCB
+          let rowsText = "", deskError = "", desksOnTheMove = false
           let tileMenu = {close() {}}, Qt = {callLater() {}}, focusIconCursor = () => {}
           function fillLane(model, visible, parked) { model.parked = parked }
           function fillWorkspaces() {}
@@ -258,6 +259,72 @@ class PanelActions(unittest.TestCase):
             '---WS---[]---ACTIVE---{}---SNAPS------CANRENAME------BGS------COLORS------PINS------HOOK---', "")
           assert.equal(loadError, "")
           assert.deepEqual(lmC.parked.map(row => row.entry.id), ["first", "last"])
+        """)
+
+    def test_rows_that_did_not_change_are_kept_and_a_change_builds_them_again(self):
+        self.exercise("Panel.qml", "loadRows buildRows showWhatIsLit change beginGesture runJob", """
+          let builds = 0, lit = {clock: true}, widgets = [{wid:"clock", hid:false}, {wid:"parked", hid:true}]
+          let lane = {get count() {return widgets.length}, get: i => widgets[i], setProperty: (i,k,v) => widgets[i][k] = v}
+          let lmL = lane, lmR = {}, lmC = {}, lmCB = {clear() {}}, lmCE = lmCB
+          let tileMenu = {close() {}}, Qt = {callLater() {}}, focusIconCursor = () => {}, nextJob = () => {}
+          let rowsText = "", deskError = "", desksOnTheMove = false, changeDepth = 0, gestureState = null, jobs = []
+          let undoStack = [], captureStaged = () => ({}), stagedKey = () => "", visibleNow = wid => lit[wid] === true
+          const modelFor = () => lane, laneOrder = () => ["L", "W"]
+          function fillLane(model) { if (model === lmL) builds++ }
+          function fillWorkspaces() {}
+          const text = '{"bar":{"layout":{}}}---BARHIDDEN---{}' +
+            '---WS---[]---ACTIVE---{}---SNAPS------CANRENAME------BGS------COLORS------PINS------HOOK---'
+          function open(expected, why) { builds = 0; loadRows(text, ""); assert.equal(loadError, ""); assert.equal(builds, expected, why) }
+          open(1, "the first time")
+          undoStack = ["stale"]
+          cursor = 4
+          lit = {parked: true}
+          open(0, "the same bar and desks")
+          assert.deepEqual([undoStack, cursor], [[], 0])
+          assert.deepEqual(widgets.map(row => row.lit), [false, false])
+          change("Hide clock", () => {})
+          open(1, "after a change")
+          beginGesture()
+          open(1, "after a drag")
+          runJob(["rename"], null)
+          open(1, "after a rename")
+          loadRows("broken", "")
+          assert.ok(loadError)
+          open(1, "after a failed reading")
+          deskError = "Could not read the desks."
+          rowsText = ""
+          open(1, "without the desks")
+          open(1, "while the desks cannot be read")
+          deskError = ""
+          desksOnTheMove = true
+          open(1, "while the desks get new numbers")
+          open(1, "still")
+        """)
+
+    def test_desks_that_did_not_change_are_kept(self):
+        self.exercise("Reptile.qml", "takeModel invalidateDesks cancelAdding deskFor", """
+          let model = {desks: []}, modelText = "", desk = 0, loadError = ""
+          const text = '{"active":1,"desks":[{"ws":1},{"ws":2}],"screen":[1600,1000]}'
+          takeModel(text)
+          const first = model
+          desk = 2
+          takeModel(text)
+          assert.equal(model, first)
+          assert.equal(desk, 2)
+          invalidateDesks("Could not read")
+          takeModel(text)
+          assert.equal(model.desks.length, 2)
+          assert.deepEqual([desk, loadError], [1, ""])
+        """)
+
+    def test_a_panel_reads_ahead_only_while_it_is_closed(self):
+        self.exercise("Reptile.qml", "readAhead", """
+          let opened = true, reads = [], load = () => reads.push("desks"), quickApps = {load: () => reads.push("apps")}
+          readAhead()
+          assert.deepEqual(reads, [])
+          opened = false
+          readAhead()
+          assert.deepEqual(reads, ["desks", "apps"])
         """)
 
     def test_one_shell_handler_can_toggle_both_panels(self):
@@ -344,7 +411,7 @@ class PanelActions(unittest.TestCase):
             with self.subTest(write=write):
                 self.exercise("Reptile.qml", "edit saveNow q load editFinished readFinished takeModel invalidateDesks "
                               "cancelAdding deskFor clearDirty isDirty markDirty", """
-                  let model = {desks: [{ws: 2}], screen: [1600, 1000], active: 2}, desk = 2
+                  let model = {desks: [{ws: 2}], screen: [1600, 1000], active: 2}, desk = 2, modelText = ""
                   let readProc = {}, editProc = {}, deskWrite = null, reloadPending = false, renumbering = false
                   let tool = "layout", loadError = "", saveError = "", dirtyList = [], featureEnabled = () => true
                   let busy = false, picking = false, Qt = {callLater: action => action()}
@@ -405,7 +472,7 @@ class PanelActions(unittest.TestCase):
 
     def test_failed_refresh_leaves_no_stale_desk_to_edit(self):
         self.exercise("Reptile.qml", "editFinished readFinished takeModel invalidateDesks cancelAdding", """
-          let model, desk, loadError, saveError, deskWrite, reloadPending = false, renumbering = false
+          let model, modelText = "", desk, loadError, saveError, deskWrite, reloadPending = false, renumbering = false
           const markDirty = () => {}
           for (const fail of [
             () => editFinished(1, '{"saved":true}', 'Refresh failed'),
@@ -774,7 +841,8 @@ class PanelActions(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
         self.assertIn("shell.json changed outside the panel", result.stderr)
-        self.exercise("Panel.qml", "loadRows", "let error = " + json.dumps(result.stderr) + """
+        self.exercise("Panel.qml", "loadRows buildRows", "let error = " + json.dumps(result.stderr) + """
+          let rowsText = ""
           let wsEditing, bgPicking, spacerDeletes, uninstalls, undoStack, redoStack, curLane, cursor, loadError
           let tileMenu = {close() {}}, laneOrder = () => [], Qt = {callLater() {}}, focusIconCursor
           let root = {loadRows}, readOutput = {text: ""}, readError = {text: error}, status = 1
@@ -788,7 +856,7 @@ class PanelActions(unittest.TestCase):
 
     def test_panel_reads_real_hook_eligibility_and_previews_each_screens_numbers(self):
         home = self.enterContext(tempfile.TemporaryDirectory())
-        self.exercise("Panel.qml", "readRows loadRows displayName fillWorkspaces syncDeskSlots deskPlan "
+        self.exercise("Panel.qml", "readRows loadRows buildRows displayName fillWorkspaces syncDeskSlots deskPlan "
                       "spareDeskNumbers addDesk moveDesk renumberDesks", "const home = " + json.dumps(home) + """
           const fs = require("node:fs"), child = require("node:child_process")
           let shell = home + "/.config/omarchy", state = home + "/.local/state/omarchy"
@@ -805,7 +873,7 @@ class PanelActions(unittest.TestCase):
           fs.writeFileSync(home + "/hyprctl", '#!/bin/sh\\ncase "$*" in *"workspaces;workspacerules") echo ' +
             "'" + JSON.stringify(desks) + "[]' ;; *) echo '{}' ;; esac\\n", {mode: 0o755})
           let bin = process.cwd() + "/plugin/bin/"
-          let currentJob = null, jobs = []
+          let currentJob = null, jobs = [], rowsText = "", opened = true
           let readProc = {}, applyProc = {}, pickScript = bin+"ws-bg-pick", applyScript = bin+"bar-arrange-apply"
           let renumberScript = bin+"ws-renumber", reptilePanel = {}, desksOnTheMove = false, deskError = ""
           let lmL = {}, lmR = {}, lmC = {}, lmCB = {clear() {}}, lmCE = lmCB
@@ -1015,7 +1083,12 @@ class PanelActions(unittest.TestCase):
           assert.equal(wsEditing, -1)
           assert.equal(tileMenuOpen, false)
           assert.equal(readProc.command[5], 'move')
-          assert.match(readProc.command[2], /echo ---WS---; "[$]2" --panel;/)
+          assert.match(readProc.command[2], /< <[(]"[$]2" --panel[)]/)
+          assert.equal(readProc.command[6], 'opened')
+          opened = false
+          readProc.running = false
+          readRows()
+          assert.equal(readProc.command[6], '', 'reading ahead does not finish a save')
           assert.doesNotMatch(readProc.command[2], /--order|--delete|--add/)
           assert.doesNotMatch(readProc.command[2], /basename/)
         """, "onOpenedChanged:")
