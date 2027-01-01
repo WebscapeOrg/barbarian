@@ -757,6 +757,7 @@ class Install(unittest.TestCase):
                            ' *) exit 1 ;; esac')
         result = self.run_install()
         self.assertEqual(engines[0].read_text(), "# an older engine\n")
+        self.assertNotIn("could not write", result.stderr)
         self.assertTrue(self.called("systemd-run"), result.stdout)
 
     def test_a_file_that_cannot_be_written_is_reported_not_skipped(self):
@@ -798,6 +799,7 @@ class Install(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertEqual([engine.read_text() for engine in engines[:2]], ["# an older engine\n"] * 2)
                 self.assertIn(str(engines[0]), result.stderr)
+                self.assertNotIn("held back", result.stdout)
                 self.stub("install", 'exec /usr/bin/install "$@"')
                 self.assertEqual(self.run_install().returncode, 0)
                 self.assertEqual(engines[0].read_text(), (ROOT / "engine/ws-layout").read_text())

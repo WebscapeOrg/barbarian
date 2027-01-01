@@ -455,7 +455,10 @@ install_plugin_file() { # <mode> <repo file> <live file>
   case "$dest" in
     "$LAYOUT_DST/ws-layout"|"$LAYOUT_DST/quick-app")
       if ! modules_are_in; then
-        if [ "$DEFERRED" = 0 ]; then WRITE_FAILED="$WRITE_FAILED  $dest"$'\n'; else DEFERRED=$((DEFERRED + 1)); fi
+        case "$WRITE_FAILED" in
+          *"$LAYOUT_DST/"*.py*) WRITE_FAILED="$WRITE_FAILED  $dest"$'\n' ;;
+          *) DEFERRED=$((DEFERRED + 1)) ;;
+        esac
         return 0
       fi ;;
   esac
