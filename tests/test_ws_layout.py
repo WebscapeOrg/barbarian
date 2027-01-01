@@ -1350,9 +1350,11 @@ class SeatingOnPaper(OnPaper, unittest.TestCase):
         self.assertEqual((desk.requests, desk.steps), (1, 6))
 
     def test_a_request_returns_what_it_was_asked_for_or_nothing(self):
-        window, windows = {"address": "0x1", "workspace": {"address": "1"}}, [{"address": "0x1", "title": "[a"}]
+        window, windows = {"address": "0x1", "workspace": {"address": "1"}}, [
+            {"address": "0x1", "title": "[a", "workspace": {"id": 1}}, {"address": "0x2", "workspace": {"name": "special:quick-chat"}}]
         whole = "ok\n\n\n" + json.dumps(window, indent=4) + "\n\n\nok\n\n\n{}\n\n\n" + json.dumps(windows, indent=4) + "\n\n\n"
-        for answer, expected in ((whole, [window, {}, windows]), (whole[:-20], []), ("", []), ("Couldn't connect to the socket", [])):
+        read = [windows[0], {"address": "0x2", "workspace": {"name": "special:quick-chat", "id": engine.NO_NUMBER}}]
+        for answer, expected in ((whole, [window, {}, read]), (whole[:-20], []), ("", []), ("Couldn't connect to the socket", [])):
             with mock.patch.object(engine.subprocess, "run", return_value=mock.Mock(stdout=answer)) as run:
                 self.assertEqual(engine.request_together(["dispatch a", "j/activewindow"]), expected)
             self.assertEqual(run.call_args.args[0], ["hyprctl", "--batch", "dispatch a ; j/activewindow"])

@@ -336,12 +336,25 @@ def dispatch(lua):
     return subprocess.run(["hyprctl", "dispatch", lua], capture_output=True, text=True).stdout.strip()
 
 
+# Invariant: since 0.57 Hyprland gives a hidden or named desk no "id"; until then it was a negative one.
+NO_NUMBER = -1
+
+
+def give_numbers(answer):
+    """The windows or desks Hyprland listed, each with a number for its desk."""
+    for item in answer if isinstance(answer, list) else []:
+        desk = item.get("workspace", item) if isinstance(item, dict) else None
+        if isinstance(desk, dict):
+            desk.setdefault("id", NO_NUMBER)
+    return answer
+
+
 def request_together(commands):
     """Several commands in one request: Hyprland draws nothing between the first and the last. Returns the
     answers to the j/ commands, or nothing when one cannot be read. Three line breaks stand between two answers."""
     answers = subprocess.run(["hyprctl", "--batch", " ; ".join(commands)], capture_output=True, text=True).stdout.split("\n\n\n")
     try:
-        return [json.loads(answer) for answer in answers if answer.lstrip().startswith(("{", "["))]
+        return [give_numbers(json.loads(answer)) for answer in answers if answer.lstrip().startswith(("{", "["))]
     except ValueError:
         return []
 
@@ -450,8 +463,6 @@ def window_matches(c, w, exact):
 # The panel puts a placeholder up in well under a second; this only stops a panel too old to
 # know about placeholders from holding the restore up.
 PLACEHOLDER_TIMEOUT = 5.0
-# Invariant: since 0.57 Hyprland gives a hidden or named desk no "id"; until then it was a negative one.
-NO_NUMBER = -1
 
 
 def query(name):
@@ -466,10 +477,7 @@ def query(name):
         if isinstance(data, dict) and type(data.get("id")) is int and data["id"] > 0:
             return data
     elif isinstance(data, list) and all(isinstance(item, dict) for item in data):
-        for item in data:
-            desk = item.get("workspace") if name == "clients" else item
-            if isinstance(desk, dict):
-                desk.setdefault("id", NO_NUMBER)
+        give_numbers(data)
         if name != "workspaces" or all(type(w.get("id")) is int and isinstance(w.get("name"), str)
                                        for w in data):
             return data
