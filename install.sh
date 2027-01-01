@@ -404,7 +404,7 @@ finally:
     os.unlink(cache.name)
 PY
 }
-for engine in ws-layout quick-app reptile_features.py; do
+for engine in ws-layout ws_layout.py quick-app installed_launchers.py reptile_features.py; do
   if ! compiles "$HERE/engine/$engine"; then
     echo "barbarian: engine/$engine does not compile — nothing installed"
     exit 1
@@ -471,6 +471,8 @@ install_plugin_file() { # <mode> <repo file> <live file>
 # file it names leaves the shell with an overlay that fails to load.
 FILES=(
   "m644|$HERE/engine/reptile_features.py|$LAYOUT_DST/reptile_features.py"
+  "m644|$HERE/engine/installed_launchers.py|$LAYOUT_DST/installed_launchers.py"
+  "m644|$HERE/engine/ws_layout.py|$LAYOUT_DST/ws_layout.py"
   "m644|$HERE/plugin/ReorderController.qml|$PLUGIN_DIR/ReorderController.qml"
   "m644|$HERE/plugin/ReorderRow.qml|$PLUGIN_DIR/ReorderRow.qml"
   "m644|$HERE/plugin/Panel.qml|$PLUGIN_DIR/Panel.qml"

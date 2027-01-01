@@ -3,21 +3,21 @@
 
     python3 tests/test_ws_layout.py
 
-The engine has no .py suffix and lives beside the plugin's scripts, so it loads by path;
-importing it runs no command (everything subprocess-shaped happens inside functions, called
+Importing the engine runs no command (everything subprocess-shaped happens inside functions, called
 only by the real commands). Nothing here touches the shell, the bar or any live file.
 """
 import importlib.util
 import contextlib
-from importlib.machinery import SourceFileLoader
 import io
 import itertools
 import copy
 import json
 import os
 import pathlib
+import socket
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from typing import NamedTuple
@@ -25,12 +25,10 @@ from unittest import mock
 
 sys.dont_write_bytecode = True   # the loader would otherwise cache a .pyc beside the engine
 
-ENGINE = pathlib.Path(__file__).resolve().parent.parent / "engine/ws-layout"
+ENGINE = pathlib.Path(__file__).resolve().parent.parent / "engine/ws_layout.py"
 sys.path.insert(0, str(ENGINE.parent))
-loader = SourceFileLoader("ws_layout", str(ENGINE))
-spec = importlib.util.spec_from_loader("ws_layout", loader)
-engine = importlib.util.module_from_spec(spec)
-loader.exec_module(engine)
+import ws_layout as engine
+
 places = engine.places
 
 
@@ -563,13 +561,62 @@ class AccountLaunchers(unittest.TestCase):
         self.assertIsNone(engine.launcher_or_recorded(win, 3))
 
 
+class AskingHyprland(unittest.TestCase):
+    """The engine against a real socket, as Hyprland keeps it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="barbarian-", dir="/tmp")
+        self.addCleanup(folder.cleanup)
+        here = pathlib.Path(folder.name, "hypr/one")
+        here.mkdir(parents=True)
+        self.address = str(here / ".socket.sock")
+        environment = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": folder.name, "HYPRLAND_INSTANCE_SIGNATURE": "one"})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def hyprland(self, *parts):
+        """Answers one request in these parts and keeps what it was asked."""
+        listening, asked = socket.socket(socket.AF_UNIX), []
+        listening.bind(self.address)
+        listening.listen()
+
+        def answer():
+            caller, _ = listening.accept()
+            with caller:
+                asked.append(caller.recv(65536).decode())
+                for part in parts:
+                    caller.sendall(part)
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        self.addCleanup(listening.close)
+        self.addCleanup(thread.join, 5)
+        return asked
+
+    def test_an_answer_in_several_parts_is_read_to_its_end(self):
+        text = json.dumps([{"title": "é" * 70000}], ensure_ascii=False).encode()
+        asked = self.hyprland(text[:20], text[20:70001], text[70001:])
+        self.assertEqual(engine.ask_hyprland("j/clients"), text.decode())
+        self.assertEqual(asked, ["j/clients"])
+
+    def test_a_step_is_sent_as_it_is_written(self):
+        asked = self.hyprland(b"ok")
+        self.assertEqual(engine.dispatch("hl.dsp.focus({ window = 'address:0x1' })"), "ok")
+        self.assertEqual(asked, ["/dispatch hl.dsp.focus({ window = 'address:0x1' })"])
+
+    def test_without_hyprland_there_is_no_answer_and_a_reading_fails(self):
+        self.assertEqual(engine.ask_hyprland("j/clients"), "")
+        with self.assertRaises(ValueError):
+            engine.query("clients")
+
+
 class TheFileManager(unittest.TestCase):
     """Omarchy 4.6 takes Nautilus away and brings its own Files, whose windows have another class."""
 
     def engine_with(self, installed):
+        spec = importlib.util.spec_from_file_location("ws_layout_afresh", ENGINE)
         fresh = importlib.util.module_from_spec(spec)
         with mock.patch("shutil.which", lambda name, *_, **__: f"/usr/bin/{name}" if name == installed else None):
-            loader.exec_module(fresh)
+            spec.loader.exec_module(fresh)
         return fresh
 
     def test_files_is_the_file_manager_that_is_installed(self):
@@ -897,8 +944,8 @@ class Reseat(unittest.TestCase):
                                side_effect=lambda ws_, steps_, assigned_: dispatched.append("nudge")), \
              mock.patch.object(engine, "dispatch", side_effect=fake_dispatch), \
              mock.patch.object(engine, "request_together", return_value=[]), \
-             mock.patch.object(engine, "sh", side_effect=fake_sh) if focus_holds else \
-             mock.patch.object(engine, "sh", side_effect=lambda c: '{"address": "0xelsewhere"}'), \
+             mock.patch.object(engine, "ask_hyprland", side_effect=fake_sh) if focus_holds else \
+             mock.patch.object(engine, "ask_hyprland", side_effect=lambda c: '{"address": "0xelsewhere"}'), \
              mock.patch.object(engine, "wait_until", return_value=True), \
              mock.patch.object(engine, "default_split_ratio", return_value=2), \
              mock.patch.object(engine, "set_default_split_ratio"), \
@@ -1278,7 +1325,7 @@ class OnPaper:
                     floating_on=lambda ws: list(desk.floating), dispatch=desk.dispatch, request_together=desk.request_together,
                     default_split_ratio=lambda: 1.0,
                     set_default_split_ratio=desk.set_ratio, wait_until=wait_until,
-                    sh=lambda command: json.dumps({"address": desk.focused})), \
+                    ask_hyprland=lambda request: json.dumps({"address": desk.focused})), \
                  mock.patch.object(engine.features, "enabled", return_value=True):
                 self.assertEqual(engine.reseat(1, klass), 0)
         self.assertEqual(desk.ratio, 1.0)
@@ -1355,9 +1402,9 @@ class SeatingOnPaper(OnPaper, unittest.TestCase):
         whole = "ok\n\n\n" + json.dumps(window, indent=4) + "\n\n\nok\n\n\n{}\n\n\n" + json.dumps(windows, indent=4) + "\n\n\n"
         read = [windows[0], {"address": "0x2", "workspace": {"name": "special:quick-chat", "id": engine.NO_NUMBER}}]
         for answer, expected in ((whole, [window, {}, read]), (whole[:-20], []), ("", []), ("Couldn't connect to the socket", [])):
-            with mock.patch.object(engine.subprocess, "run", return_value=mock.Mock(stdout=answer)) as run:
+            with mock.patch.object(engine, "ask_hyprland", return_value=answer) as asked:
                 self.assertEqual(engine.request_together(["dispatch a", "j/activewindow"]), expected)
-            self.assertEqual(run.call_args.args[0], ["hyprctl", "--batch", "dispatch a ; j/activewindow"])
+            asked.assert_called_once_with("[[BATCH]]dispatch a ; j/activewindow")
 
     def beside_a_guest(self, change=lambda desk, commands: commands):
         """Three windows that stand wrong and a guest. `change` stands between the engine and the desk."""
@@ -1940,22 +1987,20 @@ class RecordingSafety(unittest.TestCase):
         self.assertEqual(len(json.loads(self.path.read_text())["floating"]), 2)
         measure.assert_called_once()
 
-    def test_desktop_reads_launch_the_client_directly(self):
-        with mock.patch.object(engine.subprocess, "run", return_value=mock.Mock(stdout="int: 4")) as run:
+    def test_an_option_is_asked_for_by_name(self):
+        with mock.patch.object(engine, "ask_hyprland", return_value="int: 4") as asked:
             self.assertEqual(engine.option_numbers("general:gaps_in"), [4])
-        run.assert_called_once_with(["hyprctl", "getoption", "general:gaps_in"], capture_output=True, text=True)
+        asked.assert_called_once_with("/getoption general:gaps_in")
 
     def test_bad_queries_never_replace_a_recording_or_close_a_window(self):
         answers = {"activeworkspace": '{"id":1}', "workspaces": '[{"id":1,"name":"Desk"}]', "clients": "[]"}
-        for query, status, output in [("activeworkspace", 1, '{"id":1}'), ("activeworkspace", 0, "{}"),
-                                      ("clients", 1, "[]"), ("clients", 0, ""), ("clients", 0, "{}"),
-                                      ("clients", 0, "[{}]"), ("workspaces", 0, "broken")]:
-            def reply(command, **kwargs):
-                key = command.split()[1] if isinstance(command, str) else command[1]
-                return mock.Mock(returncode=status if key == query else 0,
-                                 stdout=output if key == query else answers[key])
+        for query, output in [("activeworkspace", ""), ("activeworkspace", "{}"), ("clients", ""), ("clients", "{}"),
+                              ("clients", "[{}]"), ("workspaces", "broken")]:
+            def reply(request):
+                key = request.removeprefix("j/")
+                return output if key == query else answers[key]
 
-            with self.subTest(query=query, output=output), mock.patch.object(engine.subprocess, "run", reply), \
+            with self.subTest(query=query, output=output), mock.patch.object(engine, "ask_hyprland", reply), \
                  mock.patch.object(engine, "dispatch") as dispatch, contextlib.redirect_stderr(io.StringIO()), \
                  mock.patch.object(sys, "argv", ["ws-layout", "snapshot", "--quiet"]):
                 self.assertEqual(engine.main(), 1)
@@ -1970,8 +2015,7 @@ class RecordingSafety(unittest.TestCase):
                         for name, address, desk in [("Mail", "0x1", {"id": 1, "name": "Desk"}),
                                                     ("Chat", "0x2", {"type": "special", "name": "special:quick-chat"})])
         answers = {"clients": [here, hidden], "workspaces": [{"id": 1, "name": "Desk"}, {"type": "special", "name": "special:quick-chat"}]}
-        with mock.patch.object(engine.subprocess, "run",
-                               lambda command, **_: mock.Mock(returncode=0, stdout=json.dumps(answers[command[1]]))):
+        with mock.patch.object(engine, "ask_hyprland", lambda request: json.dumps(answers[request.removeprefix("j/")])):
             self.assertEqual([c["address"] for c in engine.on_ws(1)], ["0x1"])
             self.assertEqual(engine.ws_name(1), "Desk")
 
@@ -2107,12 +2151,12 @@ class EqualColumns(unittest.TestCase):
             order.append(ws)
             screens[1]["activeWorkspace"] = {"id": ws}
 
-        with mock.patch.object(engine, "sh", return_value=json.dumps(screens)), \
+        with mock.patch.object(engine, "ask_hyprland", return_value=json.dumps(screens)), \
              mock.patch.object(engine, "option_numbers", return_value=[0]):
             self.assertEqual((engine.desk_geometry()["w"], engine.desk_geometry()["y"]), (1200, 26))
-        with mock.patch.object(engine, "sh", return_value=""), mock.patch.object(engine, "option_numbers", return_value=[0]):
+        with mock.patch.object(engine, "ask_hyprland", return_value=""), mock.patch.object(engine, "option_numbers", return_value=[0]):
             self.assertEqual(engine.desk_geometry(7), engine.desk_geometry())
-        with mock.patch.object(engine, "sh", side_effect=lambda *_: json.dumps(screens)), \
+        with mock.patch.object(engine, "ask_hyprland", side_effect=lambda *_: json.dumps(screens)), \
              mock.patch.object(engine, "option_numbers", return_value=[0]), \
              mock.patch.object(engine, "tiled_on", return_value=[WindowIdentity.win("Tile", "0x1", "editor")]), \
              mock.patch.object(engine, "stand_on", stand_on), \

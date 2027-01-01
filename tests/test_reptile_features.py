@@ -29,7 +29,7 @@ def load(name, filename):
     return module
 
 
-layout = load("layout_features_test", "ws-layout")
+layout = load("layout_features_test", "ws_layout.py")
 quick = load("quick_features_test", "quick-app")
 
 
@@ -221,7 +221,7 @@ class FeatureTest(unittest.TestCase):
                 self.assertTrue(quick.conflict_for(key, {}))
                 self.apps.write_text(json.dumps({"apps": [app]}))
                 with mock.patch.object(quick, "live_binds", return_value={}), \
-                     mock.patch.object(quick, "DESKTOP_DIRS", []), contextlib.redirect_stdout(io.StringIO()) as output:
+                     mock.patch.object(quick.launchers, "DESKTOP_DIRS", []), contextlib.redirect_stdout(io.StringIO()) as output:
                     quick.cmd_list()
                 data = json.loads(output.getvalue())
                 self.assertTrue(data["apps"][0]["conflict"])

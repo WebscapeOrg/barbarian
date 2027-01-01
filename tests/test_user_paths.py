@@ -5,8 +5,10 @@ import os
 from pathlib import Path
 import select
 import shutil
+import socketserver
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -17,6 +19,32 @@ SYSTEM_PATH = "/usr/bin:/bin"
 SWAY = os.environ.get("BARBARIAN_TEST_SWAY") or shutil.which("sway", path=SYSTEM_PATH)
 PANEL_TOOLS = SWAY and SHELL.is_dir() and all(
     shutil.which(name, path=SYSTEM_PATH) for name in ("qs", "wtype", "dbus-daemon"))
+
+
+class HyprlandStandIn(socketserver.ThreadingUnixStreamServer):
+    """Hyprland's own socket, which answers from the files in the disposable home."""
+
+    daemon_threads = True
+
+    def __init__(self, home, address):
+        self.home = home
+        address.parent.mkdir(parents=True)
+        super().__init__(str(address), self.Answer)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.shutdown()
+        self.server_close()
+
+    class Answer(socketserver.BaseRequestHandler):
+        def handle(self):
+            request = self.request.recv(65536).decode()
+            if request.startswith("j/"):
+                asked = self.server.home / f"{request[2:]}.json"
+                answer = asked.read_text() if asked.exists() else "unknown request"
+            else:
+                answer = "int: 2" if request.startswith("/getoption") else "ok"
+            self.request.sendall(answer.encode())
 
 
 class PrivateDesktop(unittest.TestCase):
@@ -34,8 +62,8 @@ class PrivateDesktop(unittest.TestCase):
             folder.mkdir(mode=0o700, parents=True)
         self.env = dict(HOME=str(self.home), PATH=f"{self.home}/bin:{SYSTEM_PATH}", LANG="C.UTF-8",
                         OMARCHY_PATH=str(self.home / "omarchy"), XDG_RUNTIME_DIR=str(self.runtime),
-                        XDG_DATA_HOME=str(data), XDG_DATA_DIRS=str(data))
-        for tool in ("ws-layout", "quick-app", "reptile_features.py"):
+                        XDG_DATA_HOME=str(data), XDG_DATA_DIRS=str(data), HYPRLAND_INSTANCE_SIGNATURE="private")
+        for tool in ("ws-layout", "ws_layout.py", "quick-app", "installed_launchers.py", "reptile_features.py"):
             shutil.copy(ROOT / "engine" / tool, self.engine / tool)
         for tool in ("omarchy-shell", "omarchy-notification-send", "notify-send", "systemctl", "uwsm"):
             self.stub(tool, "exit 0")
@@ -55,6 +83,8 @@ esac""")
                     "at": [index * 800, 30], "size": [800, 970], "floating": False}
                    for index, name in enumerate(("paint", "notes"))]
         (self.home / "clients.json").write_text(json.dumps(windows))
+        self.hyprland = HyprlandStandIn(self.home, self.runtime / "hypr/private/.socket.sock")
+        self.addCleanup(self.hyprland.stop)
 
     def stub(self, name, body):
         path = self.home / "bin" / name
